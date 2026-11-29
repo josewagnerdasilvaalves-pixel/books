@@ -1,0 +1,6 @@
+{
+  "name": "Koma — Leitor Imersivo de PDFs",
+  "description": "Leitor imersivo no navegador para Mangás, HQs e Livros em PDF com visão guiada por IA, transições 3D e efeitos de impacto.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

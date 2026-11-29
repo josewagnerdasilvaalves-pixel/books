@@ -1,0 +1,115 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-cyber: 'Orbitron', sans-serif;
+    --font-arcade: 'Press Start 2P', monospace;
+    --font-mecha: 'Chakra Petch', sans-serif;
+    --font-comic: 'Bangers', cursive;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-mono);
+    background-color: #09090B;
+    color: #F4F4F5;
+  }
+}
+
+.font-cyber {
+  font-family: var(--font-cyber);
+}
+
+.font-arcade {
+  font-family: var(--font-arcade);
+}
+
+.font-mecha {
+  font-family: var(--font-mecha);
+}
+
+.font-comic {
+  font-family: var(--font-comic);
+  letter-spacing: 0.04em;
+}
+
+.font-display {
+  font-family: var(--font-cyber);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Scanlines & Manga Halftone Dots Overlays */
+.bg-scanlines {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 2px,
+    rgba(0, 0, 0, 0.34) 3px,
+    transparent 4px
+  );
+}
+
+.bg-halftone-manga {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.085) 1px, transparent 1px);
+  background-size: 9px 9px;
+}
+
+/* Subtle Cyberpunk Glitch Animation */
+@keyframes cyber-glitch {
+  0%, 92%, 100% {
+    transform: translate3d(0, 0, 0);
+    text-shadow: 0 0 18px rgba(6, 182, 212, 0.45), -1px 0 rgba(217, 70, 239, 0.35), 1px 0 rgba(34, 211, 238, 0.35);
+  }
+  94% {
+    transform: translate3d(-2px, 0, 0);
+    text-shadow: -3px 0 rgba(217, 70, 239, 0.75), 3px 0 rgba(34, 211, 238, 0.75);
+  }
+  96% {
+    transform: translate3d(2px, 1px, 0);
+    text-shadow: 2px 0 rgba(217, 70, 239, 0.65), -2px 0 rgba(34, 211, 238, 0.65);
+  }
+  98% {
+    transform: translate3d(-1px, 0, 0);
+    text-shadow: 0 0 22px rgba(6, 182, 212, 0.55);
+  }
+}
+
+.animate-cyber-glitch {
+  animation: cyber-glitch 5.5s infinite linear;
+}
+
+/* Custom subtle scrollbars for continuous book mode & thumbnail strip */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-cyber-glitch {
+    animation: none !important;
+  }
+}
