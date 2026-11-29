@@ -20,6 +20,7 @@ import {
   HERO_THEMES,
   type HeroThemeId,
 } from "./AnimatedHeroBackground";
+import { PWAInstallHeaderButton } from "./PWAInstallPrompt";
 
 interface LandingDropzoneProps {
   onFileSelected: (file: File) => void;
@@ -181,6 +182,8 @@ export const LandingDropzone: React.FC<LandingDropzoneProps> = ({
               {HERO_THEMES[heroTheme].label}
             </span>
           </button>
+
+          <PWAInstallHeaderButton />
 
           <button
             type="button"

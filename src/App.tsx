@@ -51,6 +51,10 @@ import { BottomProgressBar } from "./components/BottomProgressBar";
 import { getSpreadPages, PageStage } from "./components/PageStage";
 import { BookCompileLoader } from "./components/BookCompileLoader";
 import { ShortcutsModal } from "./components/ShortcutsModal";
+import {
+  OfflineIndicator,
+  PWAInstallBanner,
+} from "./components/PWAInstallPrompt";
 
 function buildPageAnalysisOrder(totalPages: number, focusPage: number): number[] {
   const limit = Math.min(totalPages, 36);
@@ -1132,6 +1136,8 @@ export default function App() {
           isOpen={showShortcutsModal}
           onClose={() => setShowShortcutsModal(false)}
         />
+        <PWAInstallBanner />
+        <OfflineIndicator />
       </>
     );
   }
@@ -1420,6 +1426,8 @@ export default function App() {
         isOpen={showShortcutsModal}
         onClose={() => setShowShortcutsModal(false)}
       />
+
+      <OfflineIndicator />
 
       {/* Hidden File Input for Switching PDF Inside Reader */}
       <input

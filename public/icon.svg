@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="koma-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#090B12" />
+      <stop offset="100%" stop-color="#141826" />
+    </linearGradient>
+    <linearGradient id="koma-accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22D3EE" />
+      <stop offset="50%" stop-color="#E86F3A" />
+      <stop offset="100%" stop-color="#F59E0B" />
+    </linearGradient>
+  </defs>
+
+  <rect width="512" height="512" rx="108" fill="url(#koma-bg)" />
+  <rect x="18" y="18" width="476" height="476" rx="94" fill="none" stroke="url(#koma-accent)" stroke-opacity="0.38" stroke-width="6" />
+
+  <!-- Stylized Open Book / Manga Frame -->
+  <g transform="translate(88, 118)">
+    <!-- Left Page -->
+    <path d="M16 24 C74 10, 130 16, 166 36 L166 246 C126 226, 70 222, 16 236 Z" fill="#F4F4F5" stroke="#22D3EE" stroke-width="5" stroke-linejoin="round" />
+    <!-- Right Page -->
+    <path d="M320 24 C262 10, 206 16, 170 36 L170 246 C210 226, 266 222, 320 236 Z" fill="#FFFFFF" stroke="#E86F3A" stroke-width="5" stroke-linejoin="round" />
+    <!-- Spine -->
+    <rect x="163" y="32" width="10" height="218" rx="5" fill="#E86F3A" />
+    <!-- Panel lines on Left Page -->
+    <rect x="40" y="54" width="100" height="52" rx="6" fill="#0F172A" opacity="0.9" />
+    <rect x="40" y="120" width="100" height="84" rx="6" fill="#1E293B" opacity="0.22" />
+    <!-- Speech Balloon & Lines on Right Page -->
+    <ellipse cx="246" cy="94" rx="46" ry="30" fill="#E86F3A" opacity="0.92" />
+    <path d="M226 118 L216 140 L242 124 Z" fill="#E86F3A" />
+    <rect x="196" y="156" width="98" height="12" rx="6" fill="#0F172A" opacity="0.25" />
+    <rect x="196" y="180" width="76" height="12" rx="6" fill="#0F172A" opacity="0.2" />
+  </g>
+</svg>
