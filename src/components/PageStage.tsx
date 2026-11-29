@@ -1,13 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Loader2, RotateCcw } from "lucide-react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import type {
-  BookFilter,
-  BookLayout,
-  GuidedPanel,
-  ReadingMode,
-} from "../types/reader";
+import type { BookFilter, BookLayout, ReadingMode } from "../types/reader";
 import {
   renderPageToCanvas,
   renderPageToDataUrl,
@@ -19,8 +14,6 @@ import {
   getBlueLightSoftTintColor,
   getKindleOverlayStyle,
 } from "../utils/visionFilters";
-import { GuidedViewLayer } from "./GuidedViewLayer";
-import { GuidedBalloonPopout } from "./GuidedBalloonPopout";
 
 export function getSpreadPages(
   page: number,
@@ -54,14 +47,10 @@ interface PageStageProps {
   doublePage: boolean;
   spreadCoverSolo: boolean;
   zoom: number;
-  guidedActive: boolean;
-  isAnalyzingAI: boolean;
-  guidedPanels: GuidedPanel[];
-  guidedStepIndex: number;
+  onChangeZoom: (zoom: number) => void;
+  isScreenLocked?: boolean;
   onAdvance: () => void;
   onRetreat: () => void;
-  onCloseGuided: () => void;
-  onPageTapAtPoint: (pageNumber: number, normX: number, normY: number) => void;
   onPageVisibleInContinuous: (page: number) => void;
   onCenterTap: () => void;
 }
@@ -161,7 +150,7 @@ const ContinuousPageItem: React.FC<ContinuousPageProps> = ({
             draggable={false}
             style={{
               width: Math.min(
-                typeof window !== "undefined" ? window.innerWidth - 32 : 900,
+                typeof window !== "undefined" ? window.innerWidth - 24 : 900,
                 Math.round(820 * zoom)
               ),
               ...(imageFilterCss ? { filter: imageFilterCss } : {}),
@@ -213,6 +202,10 @@ interface CachedPageImg {
   height: number;
 }
 
+function clampZoomValue(z: number, min = 0.7, max = 4.0): number {
+  return Math.min(max, Math.max(min, Number(z.toFixed(3))));
+}
+
 export const PageStage: React.FC<PageStageProps> = ({
   pdfDoc,
   precompiledPages,
@@ -227,14 +220,10 @@ export const PageStage: React.FC<PageStageProps> = ({
   doublePage,
   spreadCoverSolo,
   zoom,
-  guidedActive,
-  isAnalyzingAI,
-  guidedPanels,
-  guidedStepIndex,
+  onChangeZoom,
+  isScreenLocked = false,
   onAdvance,
   onRetreat,
-  onCloseGuided,
-  onPageTapAtPoint,
   onPageVisibleInContinuous,
   onCenterTap,
 }) => {
@@ -247,17 +236,45 @@ export const PageStage: React.FC<PageStageProps> = ({
     Record<number, CachedPageImg>
   >(() => precompiledPages);
   const [isRenderingPage, setIsRenderingPage] = useState(false);
-  const [tapRipple, setTapRipple] = useState<{
-    x: number;
-    y: number;
-    key: number;
-  } | null>(null);
+
+  // Manual Pan & Gesture State
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isGesturing, setIsGesturing] = useState(false);
 
   const pageCacheRef = useRef<Map<number, CachedPageImg>>(new Map());
   const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(
     null
   );
-  const wasSwipeRef = useRef(false);
+  const wasGestureRef = useRef(false);
+  const wasMultiTouchRef = useRef(false);
+
+  const pinchRef = useRef<{
+    active: boolean;
+    startDist: number;
+    startZoom: number;
+    startPan: { x: number; y: number };
+    startMid: { x: number; y: number };
+  } | null>(null);
+
+  const panDragRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    startPan: { x: number; y: number };
+  } | null>(null);
+
+  const mouseDragRef = useRef<{
+    active: boolean;
+    moved: boolean;
+    startX: number;
+    startY: number;
+    startPan: { x: number; y: number };
+  } | null>(null);
+
+  const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(
+    null
+  );
+  const singleTapTimerRef = useRef<number | null>(null);
 
   const isContinuousBook = readingMode === "book" && bookLayout === "continuous";
   const isManga = readingMode === "manga";
@@ -280,9 +297,7 @@ export const PageStage: React.FC<PageStageProps> = ({
   );
 
   const isWideSpread =
-    doublePage &&
-    !isContinuousBook &&
-    viewportSize.width >= 900;
+    doublePage && !isContinuousBook && viewportSize.width >= 900;
 
   const spreadPages = useMemo(() => {
     if (!isWideSpread) return [currentPage];
@@ -290,7 +305,7 @@ export const PageStage: React.FC<PageStageProps> = ({
     return isManga && pair.length === 2 ? [pair[1], pair[0]] : pair;
   }, [isWideSpread, currentPage, totalPages, spreadCoverSolo, isManga]);
 
-  // Track viewport size for crisp camera & page-fit math
+  // Track viewport size for crisp page-fit & pan clamp math
   useEffect(() => {
     const updateSize = () => {
       if (!stageRef.current) return;
@@ -316,18 +331,18 @@ export const PageStage: React.FC<PageStageProps> = ({
     setIsRenderingPage(false);
   }, [pdfDoc, precompiledPages]);
 
-  // Upgrade resolution on-demand only if Guided View zooms into a balloon needing extra DPI
+  // Upgrade resolution on-demand when manually zoomed deeply (> 1.45x)
   useEffect(() => {
     if (isContinuousBook) return;
     let cancelled = false;
-
+    const needsHighDpi = zoom > 1.45;
     const pagesNeeded = Array.from(new Set(spreadPages));
 
     const loadPages = async () => {
       const missing = pagesNeeded.filter((p) => {
         const existing = pageCacheRef.current.get(p);
         if (!existing) return true;
-        return guidedActive && p === currentPage && existing.width < 2000;
+        return needsHighDpi && p === currentPage && existing.width < 2000;
       });
 
       if (missing.length === 0) {
@@ -341,8 +356,9 @@ export const PageStage: React.FC<PageStageProps> = ({
         return;
       }
 
-      // Only show loading indicator if page has no precompiled image yet
-      const needsBlockingRender = missing.some((p) => !pageCacheRef.current.has(p));
+      const needsBlockingRender = missing.some(
+        (p) => !pageCacheRef.current.has(p)
+      );
       if (needsBlockingRender) {
         setIsRenderingPage(true);
       }
@@ -351,15 +367,15 @@ export const PageStage: React.FC<PageStageProps> = ({
         for (const p of missing) {
           if (cancelled) return;
           const targetWidth =
-            guidedActive && p === currentPage
+            needsHighDpi && p === currentPage
               ? 2400
               : isWideSpread
                 ? 1250
                 : 1650;
           const rendered = await renderPageToDataUrl(pdfDoc, p, {
             targetWidth,
-            maxScale: guidedActive && p === currentPage ? 3.5 : 2.8,
-            quality: guidedActive && p === currentPage ? 0.94 : 0.92,
+            maxScale: needsHighDpi && p === currentPage ? 3.5 : 2.8,
+            quality: needsHighDpi && p === currentPage ? 0.94 : 0.92,
           });
           if (cancelled) return;
           const entry = {
@@ -387,28 +403,24 @@ export const PageStage: React.FC<PageStageProps> = ({
     totalPages,
     isContinuousBook,
     isWideSpread,
-    guidedActive,
+    zoom,
   ]);
 
-  // Keep page at its original fitted size (no page zoom/pan); compute metrics for balloon pop-out
   const layoutMetrics = useMemo(() => {
     const primaryImg = renderedPages[currentPage];
     const secondaryPage = spreadPages.find((p) => p !== currentPage);
-    const secondaryImg = secondaryPage ? renderedPages[secondaryPage] : undefined;
+    const secondaryImg = secondaryPage
+      ? renderedPages[secondaryPage]
+      : undefined;
 
     const imgW = primaryImg?.width ?? 800;
     const imgH = primaryImg?.height ?? 1120;
 
-    const padX = viewportSize.width < 640 ? 16 : 56;
-    const padY = viewportSize.height < 640 ? 24 : 48;
+    const padX = viewportSize.width < 640 ? 12 : 56;
+    const padY = viewportSize.height < 640 ? 20 : 48;
 
     const availW = Math.max(200, viewportSize.width - padX);
     const availH = Math.max(200, viewportSize.height - padY);
-
-    const activePanel =
-      guidedActive && guidedPanels.length > 0
-        ? guidedPanels[guidedStepIndex] ?? null
-        : null;
 
     if (isWideSpread && spreadPages.length === 2) {
       const w1 = renderedPages[spreadPages[0]]?.width ?? imgW;
@@ -423,11 +435,6 @@ export const PageStage: React.FC<PageStageProps> = ({
       const rightW = w2 * fitScale;
       const rightH = h2 * fitScale;
 
-      const isCurrentLeft = spreadPages[0] === currentPage;
-      const activePageW = isCurrentLeft ? leftW : rightW;
-      const activePageH = isCurrentLeft ? leftH : rightH;
-      const activePageOffsetX = isCurrentLeft ? -rightW / 2 : leftW / 2;
-
       return {
         isSpread: true,
         leftW,
@@ -436,13 +443,6 @@ export const PageStage: React.FC<PageStageProps> = ({
         rightH,
         baseW: leftW + rightW,
         baseH: combinedH * fitScale,
-        activePageW: activePageW * zoom,
-        activePageH: activePageH * zoom,
-        activePageOffsetX: activePageOffsetX * zoom,
-        cameraScale: zoom,
-        cameraX: 0,
-        cameraY: 0,
-        activePanel,
       };
     }
 
@@ -458,30 +458,51 @@ export const PageStage: React.FC<PageStageProps> = ({
       rightH: secondaryImg ? secondaryImg.height * fitScale : 0,
       baseW,
       baseH,
-      activePageW: baseW * zoom,
-      activePageH: baseH * zoom,
-      activePageOffsetX: 0,
-      cameraScale: zoom,
-      cameraX: 0,
-      cameraY: 0,
-      activePanel,
     };
-  }, [
-    renderedPages,
-    currentPage,
-    spreadPages,
-    isWideSpread,
-    viewportSize,
-    zoom,
-    guidedActive,
-    guidedPanels,
-    guidedStepIndex,
-  ]);
+  }, [renderedPages, currentPage, spreadPages, isWideSpread, viewportSize]);
+
+  const clampPan = useCallback(
+    (px: number, py: number, targetZoom: number) => {
+      if (targetZoom <= 1.02) return { x: 0, y: 0 };
+      const maxPanX = Math.max(
+        0,
+        (layoutMetrics.baseW * targetZoom - viewportSize.width * 0.88) / 2
+      );
+      const maxPanY = Math.max(
+        0,
+        (layoutMetrics.baseH * targetZoom - viewportSize.height * 0.88) / 2
+      );
+      return {
+        x: Math.max(-maxPanX, Math.min(maxPanX, px)),
+        y: Math.max(-maxPanY, Math.min(maxPanY, py)),
+      };
+    },
+    [layoutMetrics.baseW, layoutMetrics.baseH, viewportSize.width, viewportSize.height]
+  );
+
+  // Reset pan when page changes or zoom returns to 1x
+  useEffect(() => {
+    setPan({ x: 0, y: 0 });
+  }, [currentPage]);
+
+  useEffect(() => {
+    if (zoom <= 1.02) {
+      setPan({ x: 0, y: 0 });
+    } else {
+      setPan((prev) => clampPan(prev.x, prev.y, zoom));
+    }
+  }, [zoom, clampPan]);
+
+  useEffect(() => {
+    return () => {
+      if (singleTapTimerRef.current) {
+        window.clearTimeout(singleTapTimerRef.current);
+      }
+    };
+  }, []);
 
   /**
    * Realistic Book/Manga 3D Overlapping Page Turn
-   * - LTR (Book/Comic): Spine on the LEFT. Forward flips outgoing page leftward (-95deg) revealing next page rising underneath.
-   * - RTL (Manga): Spine on the RIGHT. Forward flips outgoing page rightward (+95deg) revealing next page rising underneath.
    */
   const spineSide: "left" | "right" = isManga ? "right" : "left";
   const flipSign = isManga ? 1 : -1;
@@ -489,7 +510,6 @@ export const PageStage: React.FC<PageStageProps> = ({
   const pageFlipVariants = {
     enter: (dir: number) => {
       if (dir > 0) {
-        // Incoming next page sits underneath and rises cleanly into focus
         return {
           rotateY: 0,
           x: 0,
@@ -498,7 +518,6 @@ export const PageStage: React.FC<PageStageProps> = ({
           zIndex: 10,
         };
       }
-      // Incoming previous page sweeps back in over the spine
       return {
         rotateY: flipSign * 96,
         x: `${-flipSign * 6}%`,
@@ -516,7 +535,6 @@ export const PageStage: React.FC<PageStageProps> = ({
     },
     exit: (dir: number) => {
       if (dir > 0) {
-        // Outgoing page turns over the spine
         return {
           rotateY: flipSign * 98,
           x: `${-flipSign * 8}%`,
@@ -525,7 +543,6 @@ export const PageStage: React.FC<PageStageProps> = ({
           zIndex: 30,
         };
       }
-      // Outgoing page recedes slightly underneath while previous page sweeps back
       return {
         rotateY: 0,
         x: 0,
@@ -536,17 +553,205 @@ export const PageStage: React.FC<PageStageProps> = ({
     },
   };
 
+  // Continuous scroll pinch-to-zoom handler
+  const handleContinuousTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length === 2) {
+      const t1 = e.touches[0];
+      const t2 = e.touches[1];
+      const dist = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
+      pinchRef.current = {
+        active: true,
+        startDist: Math.max(10, dist),
+        startZoom: zoom,
+        startPan: { x: 0, y: 0 },
+        startMid: {
+          x: (t1.clientX + t2.clientX) / 2,
+          y: (t1.clientY + t2.clientY) / 2,
+        },
+      };
+      wasMultiTouchRef.current = true;
+    }
+  };
+
+  const handleContinuousTouchMove = (e: React.TouchEvent) => {
+    if (e.touches.length === 2 && pinchRef.current?.active) {
+      const t1 = e.touches[0];
+      const t2 = e.touches[1];
+      const dist = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
+      const nextZoom = clampZoomValue(
+        pinchRef.current.startZoom * (dist / pinchRef.current.startDist),
+        0.6,
+        3.0
+      );
+      onChangeZoom(nextZoom);
+    }
+  };
+
+  const handleContinuousTouchEnd = (e: React.TouchEvent) => {
+    if (e.touches.length < 2) {
+      pinchRef.current = null;
+      if (e.touches.length === 0) {
+        window.setTimeout(() => {
+          wasMultiTouchRef.current = false;
+        }, 250);
+      }
+    }
+  };
+
+  // Single/Spread Touch Start: 2-finger pinch OR 1-finger pan (when zoomed) OR swipe
   const handleTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length === 2) {
+      const t1 = e.touches[0];
+      const t2 = e.touches[1];
+      const dist = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
+      pinchRef.current = {
+        active: true,
+        startDist: Math.max(10, dist),
+        startZoom: zoom,
+        startPan: pan,
+        startMid: {
+          x: (t1.clientX + t2.clientX) / 2,
+          y: (t1.clientY + t2.clientY) / 2,
+        },
+      };
+      panDragRef.current = null;
+      touchStartRef.current = null;
+      wasMultiTouchRef.current = true;
+      wasGestureRef.current = true;
+      setIsGesturing(true);
+      return;
+    }
+
     if (e.touches.length !== 1) return;
-    wasSwipeRef.current = false;
+    const t = e.touches[0];
+
+    if (zoom > 1.04) {
+      panDragRef.current = {
+        active: true,
+        startX: t.clientX,
+        startY: t.clientY,
+        startPan: pan,
+      };
+      touchStartRef.current = null;
+      wasGestureRef.current = false;
+      setIsGesturing(true);
+      return;
+    }
+
+    wasGestureRef.current = false;
     touchStartRef.current = {
-      x: e.touches[0].clientX,
-      y: e.touches[0].clientY,
+      x: t.clientX,
+      y: t.clientY,
       time: Date.now(),
     };
   };
 
+  const handleTouchMove = (e: React.TouchEvent) => {
+    // 2-finger pinch-to-zoom anchored at midpoint
+    if (e.touches.length === 2 && pinchRef.current?.active) {
+      const t1 = e.touches[0];
+      const t2 = e.touches[1];
+      const dist = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
+      const midX = (t1.clientX + t2.clientX) / 2;
+      const midY = (t1.clientY + t2.clientY) / 2;
+
+      const scaleFactor = dist / pinchRef.current.startDist;
+      const nextZoom = clampZoomValue(
+        pinchRef.current.startZoom * scaleFactor,
+        0.75,
+        4.0
+      );
+      const ratio = nextZoom / Math.max(0.01, pinchRef.current.startZoom);
+
+      const stageRect = stageRef.current?.getBoundingClientRect();
+      const centerX = stageRect
+        ? stageRect.left + stageRect.width / 2
+        : viewportSize.width / 2;
+      const centerY = stageRect
+        ? stageRect.top + stageRect.height / 2
+        : viewportSize.height / 2;
+
+      const relMidX = pinchRef.current.startMid.x - centerX;
+      const relMidY = pinchRef.current.startMid.y - centerY;
+      const deltaMidX = midX - pinchRef.current.startMid.x;
+      const deltaMidY = midY - pinchRef.current.startMid.y;
+
+      const nextPanX =
+        relMidX - (relMidX - pinchRef.current.startPan.x) * ratio + deltaMidX;
+      const nextPanY =
+        relMidY - (relMidY - pinchRef.current.startPan.y) * ratio + deltaMidY;
+
+      onChangeZoom(nextZoom);
+      setPan(clampPan(nextPanX, nextPanY, nextZoom));
+      wasGestureRef.current = true;
+      return;
+    }
+
+    // 1-finger pan when zoomed in
+    if (e.touches.length === 1 && panDragRef.current?.active) {
+      const t = e.touches[0];
+      const dx = t.clientX - panDragRef.current.startX;
+      const dy = t.clientY - panDragRef.current.startY;
+      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+        wasGestureRef.current = true;
+      }
+      setPan(
+        clampPan(
+          panDragRef.current.startPan.x + dx,
+          panDragRef.current.startPan.y + dy,
+          zoom
+        )
+      );
+      return;
+    }
+
+    // Track 1-finger movement when not zoomed to distinguish swipe vs tap
+    if (e.touches.length === 1 && touchStartRef.current) {
+      const t = e.touches[0];
+      if (
+        Math.abs(t.clientX - touchStartRef.current.x) > 14 ||
+        Math.abs(t.clientY - touchStartRef.current.y) > 14
+      ) {
+        wasGestureRef.current = true;
+      }
+    }
+  };
+
   const handleTouchEnd = (e: React.TouchEvent) => {
+    // Transitioning from 2 fingers down to 1 finger
+    if (pinchRef.current?.active && e.touches.length === 1) {
+      pinchRef.current = null;
+      const t = e.touches[0];
+      if (zoom > 1.04) {
+        panDragRef.current = {
+          active: true,
+          startX: t.clientX,
+          startY: t.clientY,
+          startPan: pan,
+        };
+      }
+      return;
+    }
+
+    if (e.touches.length === 0) {
+      pinchRef.current = null;
+      panDragRef.current = null;
+      setIsGesturing(false);
+
+      if (zoom >= 0.96 && zoom <= 1.04 && zoom !== 1) {
+        onChangeZoom(1);
+      }
+
+      if (wasMultiTouchRef.current) {
+        touchStartRef.current = null;
+        window.setTimeout(() => {
+          wasMultiTouchRef.current = false;
+          wasGestureRef.current = false;
+        }, 280);
+        return;
+      }
+    }
+
     if (!touchStartRef.current || e.changedTouches.length !== 1) return;
     const dx = e.changedTouches[0].clientX - touchStartRef.current.x;
     const dy = e.changedTouches[0].clientY - touchStartRef.current.y;
@@ -554,13 +759,18 @@ export const PageStage: React.FC<PageStageProps> = ({
     touchStartRef.current = null;
 
     if (Math.abs(dx) > 16 || Math.abs(dy) > 16) {
-      wasSwipeRef.current = true;
+      wasGestureRef.current = true;
       window.setTimeout(() => {
-        wasSwipeRef.current = false;
-      }, 360);
+        wasGestureRef.current = false;
+      }, 320);
     }
 
-    if (dt < 500 && Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+    if (
+      zoom <= 1.05 &&
+      dt < 500 &&
+      Math.abs(dx) > 48 &&
+      Math.abs(dx) > Math.abs(dy) * 1.2
+    ) {
       if (dx < 0) {
         if (isManga) onRetreat();
         else onAdvance();
@@ -571,38 +781,146 @@ export const PageStage: React.FC<PageStageProps> = ({
     }
   };
 
-  const handlePageSurfaceClick = (
-    e: React.MouseEvent<HTMLElement>,
-    pageNumber: number
-  ) => {
+  // Mouse pan & Ctrl+wheel manual zoom on desktop
+  const handleMouseDown = (e: React.MouseEvent) => {
+    if (zoom <= 1.04 || e.button !== 0) return;
+    mouseDragRef.current = {
+      active: true,
+      moved: false,
+      startX: e.clientX,
+      startY: e.clientY,
+      startPan: pan,
+    };
+    setIsGesturing(true);
+  };
+
+  const handleMouseMove = (e: React.MouseEvent) => {
+    if (!mouseDragRef.current?.active) return;
+    const dx = e.clientX - mouseDragRef.current.startX;
+    const dy = e.clientY - mouseDragRef.current.startY;
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+      mouseDragRef.current.moved = true;
+      wasGestureRef.current = true;
+    }
+    setPan(
+      clampPan(
+        mouseDragRef.current.startPan.x + dx,
+        mouseDragRef.current.startPan.y + dy,
+        zoom
+      )
+    );
+  };
+
+  const handleMouseUp = () => {
+    if (mouseDragRef.current?.active) {
+      const didMove = mouseDragRef.current.moved;
+      mouseDragRef.current = null;
+      setIsGesturing(false);
+      if (didMove) {
+        window.setTimeout(() => {
+          wasGestureRef.current = false;
+        }, 120);
+      }
+    }
+  };
+
+  const handleWheel = (e: React.WheelEvent) => {
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      const delta = -e.deltaY * 0.0025;
+      const next = clampZoomValue(zoom + delta, 0.7, 4.0);
+      onChangeZoom(next);
+    }
+  };
+
+  // Tap on page: double-tap toggles manual 2x zoom; single tap turns page on edges or toggles bars in center
+  const handlePageSurfaceClick = (e: React.MouseEvent<HTMLElement>) => {
     e.stopPropagation();
-    if (wasSwipeRef.current) {
-      wasSwipeRef.current = false;
+    if (wasGestureRef.current || wasMultiTouchRef.current) {
+      wasGestureRef.current = false;
       return;
     }
 
     const rect = e.currentTarget.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
 
+    const now = Date.now();
+    const lastTap = lastTapRef.current;
+    const isDoubleTap =
+      lastTap &&
+      now - lastTap.time < 270 &&
+      Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 42;
+
+    if (isDoubleTap) {
+      if (singleTapTimerRef.current) {
+        window.clearTimeout(singleTapTimerRef.current);
+        singleTapTimerRef.current = null;
+      }
+      lastTapRef.current = null;
+
+      if (zoom > 1.15) {
+        onChangeZoom(1);
+        setPan({ x: 0, y: 0 });
+      } else {
+        const targetZoom = 2.0;
+        const stageRect = stageRef.current?.getBoundingClientRect();
+        const cx = stageRect
+          ? stageRect.left + stageRect.width / 2
+          : viewportSize.width / 2;
+        const cy = stageRect
+          ? stageRect.top + stageRect.height / 2
+          : viewportSize.height / 2;
+        const offsetX = (cx - e.clientX) * 0.85;
+        const offsetY = (cy - e.clientY) * 0.85;
+        onChangeZoom(targetZoom);
+        setPan(clampPan(offsetX, offsetY, targetZoom));
+      }
+      return;
+    }
+
+    lastTapRef.current = { time: now, x: e.clientX, y: e.clientY };
+
     const normX = Math.max(
       0,
       Math.min(1000, ((e.clientX - rect.left) / rect.width) * 1000)
     );
-    const normY = Math.max(
-      0,
-      Math.min(1000, ((e.clientY - rect.top) / rect.height) * 1000)
-    );
 
-    setTapRipple({ x: normX / 10, y: normY / 10, key: Date.now() });
-    onPageTapAtPoint(pageNumber, normX, normY);
+    if (singleTapTimerRef.current) {
+      window.clearTimeout(singleTapTimerRef.current);
+    }
+
+    singleTapTimerRef.current = window.setTimeout(() => {
+      singleTapTimerRef.current = null;
+      if (zoom > 1.08) {
+        if (!isScreenLocked) onCenterTap();
+        return;
+      }
+      if (normX < 250) {
+        if (isManga) onAdvance();
+        else onRetreat();
+      } else if (normX > 750) {
+        if (isManga) onRetreat();
+        else onAdvance();
+      } else if (!isScreenLocked) {
+        onCenterTap();
+      }
+    }, 220);
   };
 
   if (isContinuousBook) {
     return (
       <div
         ref={stageRef}
-        onClick={onCenterTap}
-        className={`w-full h-full overflow-y-auto pt-16 pb-20 px-4 flex flex-col items-center transition-colors duration-300 ${
+        onClick={() => {
+          if (wasMultiTouchRef.current || isScreenLocked) return;
+          onCenterTap();
+        }}
+        onTouchStart={handleContinuousTouchStart}
+        onTouchMove={handleContinuousTouchMove}
+        onTouchEnd={handleContinuousTouchEnd}
+        onTouchCancel={handleContinuousTouchEnd}
+        style={{ touchAction: "pan-y" }}
+        className={`w-full h-full overflow-y-auto overscroll-none pt-16 pb-20 px-3 sm:px-4 flex flex-col items-center transition-colors duration-300 ${
           bookFilter === "kindle" ? "bg-[#141416]" : "bg-[#09090B]"
         }`}
       >
@@ -629,50 +947,63 @@ export const PageStage: React.FC<PageStageProps> = ({
     <div
       ref={stageRef}
       onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
-      className={`relative w-full h-full flex items-center justify-center overflow-hidden select-none transition-colors duration-300 ${
+      onTouchCancel={handleTouchEnd}
+      onMouseDown={handleMouseDown}
+      onMouseMove={handleMouseMove}
+      onMouseUp={handleMouseUp}
+      onMouseLeave={handleMouseUp}
+      onWheel={handleWheel}
+      className={`relative w-full h-full flex items-center justify-center overflow-hidden select-none touch-none transition-colors duration-300 ${
         bookFilter === "kindle" ? "bg-[#141416]" : "bg-[#09090B]"
       }`}
-      style={{ perspective: "2200px" }}
+      style={{ perspective: "2200px", touchAction: "none" }}
     >
-      {/* Left Margin Navigation Zone (behind page surface so balloons near edges remain clickable) */}
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          if (isManga) onAdvance();
-          else onRetreat();
-        }}
-        aria-label={isManga ? "Avançar" : "Voltar"}
-        className="group hidden md:flex absolute left-0 top-14 bottom-14 w-[18%] z-10 items-center justify-start pl-4 cursor-pointer focus:outline-none"
-      >
-        <span className="opacity-0 group-hover:opacity-100 transition-opacity duration-200 w-10 h-10 rounded-full bg-black/60 backdrop-blur-sm border border-white/15 flex items-center justify-center text-white">
-          <ChevronLeft className="w-5 h-5" />
-        </span>
-      </button>
+      {/* Left Margin Navigation Zone (desktop, hidden when locked) */}
+      {!isScreenLocked && zoom <= 1.05 && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (isManga) onAdvance();
+            else onRetreat();
+          }}
+          aria-label={isManga ? "Avançar" : "Voltar"}
+          className="group hidden md:flex absolute left-0 top-14 bottom-14 w-[18%] z-10 items-center justify-start pl-4 cursor-pointer focus:outline-none"
+        >
+          <span className="opacity-0 group-hover:opacity-100 transition-opacity duration-200 w-10 h-10 rounded-full bg-black/60 backdrop-blur-sm border border-white/15 flex items-center justify-center text-white">
+            <ChevronLeft className="w-5 h-5" />
+          </span>
+        </button>
+      )}
 
-      {/* Center Backdrop Tap Zone for toggling controls */}
+      {/* Center Backdrop Tap Zone (blocked when screen is locked) */}
       <div
-        onClick={onCenterTap}
-        className="absolute inset-0 z-10 cursor-pointer"
+        onClick={isScreenLocked ? undefined : onCenterTap}
+        className={`absolute inset-0 z-10 ${
+          isScreenLocked ? "cursor-default touch-none" : "cursor-pointer"
+        }`}
         aria-hidden="true"
       />
 
-      {/* Right Margin Navigation Zone (behind page surface so balloons near edges remain clickable) */}
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          if (isManga) onRetreat();
-          else onAdvance();
-        }}
-        aria-label={isManga ? "Voltar" : "Avançar"}
-        className="group hidden md:flex absolute right-0 top-14 bottom-14 w-[18%] z-10 items-center justify-end pr-4 cursor-pointer focus:outline-none"
-      >
-        <span className="opacity-0 group-hover:opacity-100 transition-opacity duration-200 w-10 h-10 rounded-full bg-black/60 backdrop-blur-sm border border-white/15 flex items-center justify-center text-white">
-          <ChevronRight className="w-5 h-5" />
-        </span>
-      </button>
+      {/* Right Margin Navigation Zone (desktop, hidden when locked) */}
+      {!isScreenLocked && zoom <= 1.05 && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (isManga) onRetreat();
+            else onAdvance();
+          }}
+          aria-label={isManga ? "Voltar" : "Avançar"}
+          className="group hidden md:flex absolute right-0 top-14 bottom-14 w-[18%] z-10 items-center justify-end pr-4 cursor-pointer focus:outline-none"
+        >
+          <span className="opacity-0 group-hover:opacity-100 transition-opacity duration-200 w-10 h-10 rounded-full bg-black/60 backdrop-blur-sm border border-white/15 flex items-center justify-center text-white">
+            <ChevronRight className="w-5 h-5" />
+          </span>
+        </button>
+      )}
 
       {/* Overlapping 3D Book/Manga Page Turn Stage */}
       <AnimatePresence mode="sync" custom={flipDirection}>
@@ -696,22 +1027,30 @@ export const PageStage: React.FC<PageStageProps> = ({
           className="absolute inset-0 z-20 pointer-events-none flex items-center justify-center"
         >
           {layoutMetrics.isSpread && spreadPages.length === 2 ? (
-            /* Double Page Spread Container */
             <motion.div
-              animate={{ scale: layoutMetrics.cameraScale }}
-              transition={{ type: "spring", stiffness: 200, damping: 26 }}
-              className="pointer-events-auto relative flex items-center justify-center rounded-md overflow-hidden shadow-[0_28px_85px_rgba(0,0,0,0.92)] bg-zinc-950"
+              onClick={handlePageSurfaceClick}
+              animate={{
+                x: pan.x,
+                y: pan.y,
+                scale: zoom,
+              }}
+              transition={
+                isGesturing
+                  ? { duration: 0 }
+                  : { type: "spring", stiffness: 260, damping: 30 }
+              }
+              style={{ willChange: "transform" }}
+              className={`pointer-events-auto relative flex items-center justify-center rounded-md overflow-hidden shadow-[0_28px_85px_rgba(0,0,0,0.92)] bg-zinc-950 ${
+                zoom > 1.04 ? "cursor-grab active:cursor-grabbing" : "cursor-pointer"
+              }`}
             >
               {/* Left Page */}
               <div
-                onClick={(e) => handlePageSurfaceClick(e, spreadPages[0])}
                 style={{
                   width: layoutMetrics.leftW,
                   height: layoutMetrics.leftH,
                 }}
-                className={`relative overflow-hidden bg-zinc-950 ${
-                  readingMode === "book" ? "cursor-pointer" : "cursor-zoom-in"
-                }`}
+                className="relative overflow-hidden bg-zinc-950"
               >
                 {renderedPages[spreadPages[0]] && (
                   <img
@@ -747,14 +1086,6 @@ export const PageStage: React.FC<PageStageProps> = ({
                     aria-hidden="true"
                   />
                 )}
-                {guidedActive &&
-                  layoutMetrics.activePanel &&
-                  spreadPages[0] === currentPage && (
-                    <GuidedViewLayer
-                      panel={layoutMetrics.activePanel}
-                      pageKey={`p${spreadPages[0]}`}
-                    />
-                  )}
                 <div
                   className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-black/40 to-transparent"
                   aria-hidden="true"
@@ -765,14 +1096,11 @@ export const PageStage: React.FC<PageStageProps> = ({
 
               {/* Right Page */}
               <div
-                onClick={(e) => handlePageSurfaceClick(e, spreadPages[1])}
                 style={{
                   width: layoutMetrics.rightW,
                   height: layoutMetrics.rightH,
                 }}
-                className={`relative overflow-hidden bg-zinc-950 ${
-                  readingMode === "book" ? "cursor-pointer" : "cursor-zoom-in"
-                }`}
+                className="relative overflow-hidden bg-zinc-950"
               >
                 {renderedPages[spreadPages[1]] && (
                   <img
@@ -808,14 +1136,6 @@ export const PageStage: React.FC<PageStageProps> = ({
                     aria-hidden="true"
                   />
                 )}
-                {guidedActive &&
-                  layoutMetrics.activePanel &&
-                  spreadPages[1] === currentPage && (
-                    <GuidedViewLayer
-                      panel={layoutMetrics.activePanel}
-                      pageKey={`p${spreadPages[1]}`}
-                    />
-                  )}
                 <div
                   className="pointer-events-none absolute inset-y-0 left-0 w-10 bg-gradient-to-r from-black/40 to-transparent"
                   aria-hidden="true"
@@ -823,31 +1143,26 @@ export const PageStage: React.FC<PageStageProps> = ({
               </div>
             </motion.div>
           ) : (
-            /* Single Page + Spring Ken Burns Guided Camera Wrapper */
+            /* Single Page + Manual Pinch-Zoom & Pan Wrapper */
             <motion.div
-              onClick={(e) => handlePageSurfaceClick(e, currentPage)}
+              onClick={handlePageSurfaceClick}
               animate={{
-                x: layoutMetrics.cameraX,
-                y: layoutMetrics.cameraY,
-                scale: layoutMetrics.cameraScale,
+                x: pan.x,
+                y: pan.y,
+                scale: zoom,
               }}
-              transition={{
-                type: "spring",
-                stiffness: 170,
-                damping: 24,
-                mass: 0.85,
-              }}
+              transition={
+                isGesturing
+                  ? { duration: 0 }
+                  : { type: "spring", stiffness: 260, damping: 30 }
+              }
               style={{
                 width: layoutMetrics.baseW,
                 height: layoutMetrics.baseH,
                 willChange: "transform",
               }}
               className={`pointer-events-auto relative rounded-md overflow-hidden shadow-[0_28px_85px_rgba(0,0,0,0.92)] bg-zinc-950 ${
-                readingMode === "book" && !guidedActive
-                  ? "cursor-pointer"
-                  : guidedActive
-                    ? "cursor-pointer"
-                    : "cursor-zoom-in"
+                zoom > 1.04 ? "cursor-grab active:cursor-grabbing" : "cursor-pointer"
               }`}
             >
               {renderedPages[currentPage] && (
@@ -908,57 +1223,10 @@ export const PageStage: React.FC<PageStageProps> = ({
                 }`}
                 aria-hidden="true"
               />
-
-              {/* Guided Balloon/Panel Spotlight Overlay */}
-              {guidedActive && layoutMetrics.activePanel && (
-                <GuidedViewLayer
-                  panel={layoutMetrics.activePanel}
-                  pageKey={`p${currentPage}`}
-                />
-              )}
-
-              {/* Tactile Tap Ripple on Click/Touch */}
-              {tapRipple && readingMode !== "book" && (
-                <motion.div
-                  key={tapRipple.key}
-                  initial={{ scale: 0.2, opacity: 0.7 }}
-                  animate={{ scale: 1.6, opacity: 0 }}
-                  transition={{ duration: 0.38, ease: "easeOut" }}
-                  style={{
-                    left: `${tapRipple.x}%`,
-                    top: `${tapRipple.y}%`,
-                  }}
-                  className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 w-12 h-12 rounded-full border-2 border-[#E86F3A]/85 z-30"
-                />
-              )}
             </motion.div>
           )}
         </motion.div>
       </AnimatePresence>
-
-      {/* Enlarged Pop-out Balloon Floating Over the Unchanged Original Page */}
-      {guidedActive &&
-        layoutMetrics.activePanel &&
-        renderedPages[currentPage] && (
-          <GuidedBalloonPopout
-            panel={layoutMetrics.activePanel}
-            pageNumber={currentPage}
-            pageImageUrl={renderedPages[currentPage].url}
-            imgWidth={renderedPages[currentPage].width}
-            imgHeight={renderedPages[currentPage].height}
-            pageWidth={layoutMetrics.activePageW}
-            pageHeight={layoutMetrics.activePageH}
-            pageOffsetX={layoutMetrics.activePageOffsetX}
-            viewportSize={viewportSize}
-            bookFilter={bookFilter}
-            blueLightFilter={blueLightFilter}
-            pageBrightness={pageBrightness}
-            stepIndex={guidedStepIndex}
-            totalSteps={guidedPanels.length}
-            onAdvance={onAdvance}
-            onClose={onCloseGuided}
-          />
-        )}
 
       {/* Subtle Loading Indicator when rendering heavy PDF page */}
       {isRenderingPage && !renderedPages[currentPage] && (
@@ -970,12 +1238,21 @@ export const PageStage: React.FC<PageStageProps> = ({
         </div>
       )}
 
-      {/* Discreet AI Processing Pill */}
-      {isAnalyzingAI && (
-        <div className="fixed top-18 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-[#15151A]/95 backdrop-blur-md border border-[#E86F3A]/40 shadow-xl flex items-center gap-2.5 text-xs font-medium text-zinc-100">
-          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E86F3A]" />
-          <span>Analisando quadros...</span>
-        </div>
+      {/* Manual Zoom Reset Chip when Zoomed */}
+      {Math.abs(zoom - 1) > 0.05 && !isScreenLocked && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onChangeZoom(1);
+            setPan({ x: 0, y: 0 });
+          }}
+          aria-label="Resetar zoom para 100%"
+          className="fixed bottom-16 left-3 sm:left-5 z-30 px-3 py-1.5 rounded-full bg-black/75 hover:bg-black/90 backdrop-blur-md border border-white/15 text-xs font-mono-num text-zinc-100 flex items-center gap-1.5 shadow-lg cursor-pointer"
+        >
+          <span>{Math.round(zoom * 100)}%</span>
+          <RotateCcw className="w-3 h-3 text-[#E86F3A]" />
+        </button>
       )}
     </div>
   );

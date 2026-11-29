@@ -15,17 +15,29 @@ interface ShortcutItem {
 const SHORTCUTS: ShortcutItem[] = [
   {
     keys: ["→"],
-    description: "Avançar página ou próximo balão",
+    description: "Avançar página",
     note: "No modo Mangá: volta",
   },
   {
     keys: ["←"],
-    description: "Voltar página ou balão anterior",
+    description: "Voltar página",
     note: "No modo Mangá: avança",
   },
   {
     keys: ["Espaço"],
-    description: "Avançar página ou próximo foco",
+    description: "Avançar página",
+  },
+  {
+    keys: ["+"],
+    description: "Aumentar zoom manual",
+  },
+  {
+    keys: ["-"],
+    description: "Diminuir zoom manual",
+  },
+  {
+    keys: ["0"],
+    description: "Resetar zoom para 100%",
   },
   {
     keys: ["Home"],
@@ -40,12 +52,16 @@ const SHORTCUTS: ShortcutItem[] = [
     description: "Alternar modo tela cheia",
   },
   {
+    keys: ["L"],
+    description: "Bloquear ou desbloquear a tela (modo imersão)",
+  },
+  {
     keys: ["H"],
     description: "Ocultar ou exibir os menus do leitor",
   },
   {
     keys: ["Esc"],
-    description: "Sair da leitura guiada ou fechar modal",
+    description: "Fechar janela aberta",
   },
   {
     keys: ["?"],

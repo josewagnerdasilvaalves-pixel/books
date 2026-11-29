@@ -8,12 +8,12 @@ import {
   Eye,
   FilePlus2,
   HelpCircle,
+  Lock,
   Maximize2,
   Minimize2,
   Pin,
   PinOff,
   SlidersHorizontal,
-  Sparkles,
   SunMedium,
   Trash2,
   ZoomIn,
@@ -22,7 +22,6 @@ import {
 import type {
   BookFilter,
   BookLayout,
-  GuidedFocusTarget,
   PdfBookmark,
   ReadingMode,
 } from "../types/reader";
@@ -49,11 +48,6 @@ interface RetractableHeaderProps {
   onToggleSpreadCoverSolo: () => void;
   zoom: number;
   onChangeZoom: (zoom: number) => void;
-  guidedActive: boolean;
-  isAnalyzingAI: boolean;
-  onToggleGuided: () => void;
-  guidedFocusTarget: GuidedFocusTarget;
-  onChangeGuidedFocusTarget: (target: GuidedFocusTarget) => void;
   currentPage: number;
   currentFileId: string;
   isCurrentPageBookmarked: boolean;
@@ -63,6 +57,9 @@ interface RetractableHeaderProps {
   onRemoveBookmark: (bookmarkId: string) => void;
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
+  isScreenLocked: boolean;
+  onToggleScreenLock: () => void;
+  onOpenMobileTools: () => void;
   onOpenShortcuts: () => void;
   onOpenNewFile: () => void;
   onExitReader: () => void;
@@ -89,11 +86,6 @@ export const RetractableHeader: React.FC<RetractableHeaderProps> = ({
   onToggleSpreadCoverSolo,
   zoom,
   onChangeZoom,
-  guidedActive,
-  isAnalyzingAI,
-  onToggleGuided,
-  guidedFocusTarget,
-  onChangeGuidedFocusTarget,
   currentPage,
   currentFileId,
   isCurrentPageBookmarked,
@@ -103,6 +95,9 @@ export const RetractableHeader: React.FC<RetractableHeaderProps> = ({
   onRemoveBookmark,
   isFullscreen,
   onToggleFullscreen,
+  isScreenLocked,
+  onToggleScreenLock,
+  onOpenMobileTools,
   onOpenShortcuts,
   onOpenNewFile,
   onExitReader,
@@ -114,7 +109,8 @@ export const RetractableHeader: React.FC<RetractableHeaderProps> = ({
   const isVisionFilterActive =
     bookFilter !== "none" || blueLightFilter > 0 || pageBrightness < 100;
   const isShown =
-    visible || pinned || showBookOptions || showVisionOptions || showBookmarksMenu;
+    !isScreenLocked &&
+    (visible || pinned || showBookOptions || showVisionOptions || showBookmarksMenu);
   const currentFileBookmarks = bookmarks
     .filter((b) => b.fileId === currentFileId)
     .sort((a, b) => a.pageNumber - b.pageNumber);
@@ -200,24 +196,8 @@ export const RetractableHeader: React.FC<RetractableHeaderProps> = ({
           </button>
         </div>
 
-        {/* Right: Guided AI + Double Page + Effects + Adjustments + Fullscreen */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={onToggleGuided}
-            disabled={isAnalyzingAI && !guidedActive}
-            aria-pressed={guidedActive}
-            title="Leitura Guiada por IA (balão ou quadro)"
-            className={`min-h-[44px] sm:min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
-              guidedActive
-                ? "bg-[#E86F3A] text-zinc-950"
-                : "bg-white/8 hover:bg-white/14 text-zinc-100 border border-white/10"
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">Leitura Guiada (IA)</span>
-            <span className="md:hidden">IA</span>
-          </button>
+        {/* Right: Double Page + Bookmarks + Effects + Adjustments + Fullscreen + Lock */}
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
 
           {/* Double Page Toggle (Wide Screens) */}
           <button
@@ -281,7 +261,7 @@ export const RetractableHeader: React.FC<RetractableHeaderProps> = ({
               aria-expanded={showBookmarksMenu}
               title="Lista de páginas marcadas"
               aria-label="Lista de marcadores"
-              className={`min-h-[44px] sm:min-h-[38px] px-2 py-1.5 rounded-lg text-xs font-mono-num transition-colors whitespace-nowrap shrink-0 flex items-center justify-center gap-1 cursor-pointer border ${
+              className={`hidden md:flex min-h-[38px] px-2 py-1.5 rounded-lg text-xs font-mono-num transition-colors whitespace-nowrap shrink-0 items-center justify-center gap-1 cursor-pointer border ${
                 showBookmarksMenu
                   ? "border-[#E86F3A]/60 bg-[#E86F3A]/15 text-white"
                   : "border-white/10 bg-white/4 text-zinc-300 hover:text-white"
@@ -422,8 +402,8 @@ export const RetractableHeader: React.FC<RetractableHeaderProps> = ({
             )}
           </div>
 
-          {/* Vision & Kindle Eye-Comfort Filter Popover Trigger */}
-          <div className="relative">
+          {/* Vision & Kindle Eye-Comfort Filter Popover Trigger (desktop; mobile uses Tools Drawer) */}
+          <div className="relative hidden md:block">
             <button
               type="button"
               onClick={() => {
@@ -614,8 +594,8 @@ export const RetractableHeader: React.FC<RetractableHeaderProps> = ({
             )}
           </div>
 
-          {/* Settings Popover Trigger */}
-          <div className="relative">
+          {/* Settings Popover Trigger (desktop; mobile uses Tools Drawer) */}
+          <div className="relative hidden md:block">
             <button
               type="button"
               onClick={() => {
@@ -648,37 +628,6 @@ export const RetractableHeader: React.FC<RetractableHeaderProps> = ({
                   >
                     Fechar
                   </button>
-                </div>
-
-                {/* AI Guided Focus Target (Balão vs Quadro) */}
-                <div className="space-y-2">
-                  <span className="text-xs text-zinc-400 block">
-                    Foco da Leitura Guiada (IA)
-                  </span>
-                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-white/5">
-                    <button
-                      type="button"
-                      onClick={() => onChangeGuidedFocusTarget("balao")}
-                      className={`py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                        guidedFocusTarget === "balao"
-                          ? "bg-[#E86F3A] text-zinc-950 font-semibold"
-                          : "text-zinc-400 hover:text-white"
-                      }`}
-                    >
-                      Por Balão
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onChangeGuidedFocusTarget("quadro")}
-                      className={`py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                        guidedFocusTarget === "quadro"
-                          ? "bg-[#E86F3A] text-zinc-950 font-semibold"
-                          : "text-zinc-400 hover:text-white"
-                      }`}
-                    >
-                      Por Quadro
-                    </button>
-                  </div>
                 </div>
 
                 {/* Double Page & Manga Pairing Offset */}
@@ -797,7 +746,7 @@ export const RetractableHeader: React.FC<RetractableHeaderProps> = ({
                     <button
                       type="button"
                       onClick={() =>
-                        onChangeZoom(Math.min(2.4, Number((zoom + 0.15).toFixed(2))))
+                        onChangeZoom(Math.min(4, Number((zoom + 0.2).toFixed(2))))
                       }
                       aria-label="Aumentar zoom"
                       className="min-h-[36px] flex-1 rounded-lg bg-white/6 hover:bg-white/12 flex items-center justify-center text-zinc-200 cursor-pointer"
@@ -845,18 +794,61 @@ export const RetractableHeader: React.FC<RetractableHeaderProps> = ({
           <button
             type="button"
             onClick={onToggleFullscreen}
-            title={isFullscreen ? "Sair da tela cheia" : "Tela cheia"}
+            aria-pressed={isFullscreen}
+            title={
+              isFullscreen
+                ? "Sair da tela cheia (F)"
+                : "Tela cheia para ocultar barra de pesquisa (F)"
+            }
             aria-label={isFullscreen ? "Sair da tela cheia" : "Tela cheia"}
-            className="min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] flex items-center justify-center rounded-lg border border-white/10 bg-white/4 text-zinc-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+            className={`min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-0 sm:px-2.5 flex items-center justify-center gap-1.5 rounded-lg border transition-colors cursor-pointer shrink-0 ${
+              isFullscreen
+                ? "border-[#E86F3A]/55 bg-[#E86F3A]/15 text-[#F59E6C]"
+                : "border-white/10 bg-white/4 text-zinc-300 hover:text-white hover:bg-white/10"
+            }`}
           >
             {isFullscreen ? (
               <Minimize2 className="w-4 h-4 text-[#E86F3A]" />
             ) : (
               <Maximize2 className="w-4 h-4" />
             )}
+            <span className="hidden xl:inline text-xs font-medium">
+              {isFullscreen ? "Sair" : "Tela Cheia"}
+            </span>
           </button>
 
-          {/* Keyboard Shortcuts Help Button */}
+          {/* Immersive Screen Lock Button */}
+          <button
+            type="button"
+            onClick={() => {
+              setShowBookOptions(false);
+              setShowVisionOptions(false);
+              setShowBookmarksMenu(false);
+              onToggleScreenLock();
+            }}
+            aria-pressed={isScreenLocked}
+            title="Bloquear tela em tela cheia para não clicar fora e perder a imersão (L)"
+            aria-label="Bloquear tela para leitura imersiva"
+            className="min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-0 sm:px-2.5 flex items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-white/4 text-zinc-300 hover:text-white hover:border-[#E86F3A]/50 hover:bg-[#E86F3A]/12 transition-colors cursor-pointer shrink-0"
+          >
+            <Lock className="w-4 h-4 text-[#E86F3A]" />
+            <span className="hidden xl:inline text-xs font-medium">
+              Bloquear
+            </span>
+          </button>
+
+          {/* Mobile Tools Sheet Trigger inside header */}
+          <button
+            type="button"
+            onClick={onOpenMobileTools}
+            title="Ferramentas de leitura"
+            aria-label="Abrir ferramentas de leitura"
+            className="md:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg border border-white/10 bg-white/6 text-zinc-200 hover:text-white cursor-pointer shrink-0"
+          >
+            <SlidersHorizontal className="w-4 h-4 text-[#E86F3A]" />
+          </button>
+
+          {/* Keyboard Shortcuts Help Button (desktop) */}
           <button
             type="button"
             onClick={() => {
@@ -867,7 +859,7 @@ export const RetractableHeader: React.FC<RetractableHeaderProps> = ({
             }}
             title="Atalhos de teclado (?)"
             aria-label="Atalhos de teclado"
-            className="min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] flex items-center justify-center rounded-lg border border-white/10 bg-white/4 text-zinc-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+            className="hidden md:flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-white/10 bg-white/4 text-zinc-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
           >
             <HelpCircle className="w-4 h-4" />
           </button>

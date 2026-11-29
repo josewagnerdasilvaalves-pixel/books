@@ -7,6 +7,8 @@ import {
   Flame,
   HelpCircle,
   Layers,
+  Maximize2,
+  Minimize2,
   Palette,
   Sparkles,
   Trash2,
@@ -30,6 +32,8 @@ interface LandingDropzoneProps {
   bookmarks: PdfBookmark[];
   onSelectBookmark: (bookmark: PdfBookmark) => void;
   onRemoveBookmark: (bookmarkId: string) => void;
+  isFullscreen: boolean;
+  onToggleFullscreen: () => void;
   onOpenShortcuts: () => void;
   isLoading: boolean;
   errorMessage: string | null;
@@ -86,6 +90,8 @@ export const LandingDropzone: React.FC<LandingDropzoneProps> = ({
   bookmarks,
   onSelectBookmark,
   onRemoveBookmark,
+  isFullscreen,
+  onToggleFullscreen,
   onOpenShortcuts,
   isLoading,
   errorMessage,
@@ -184,6 +190,32 @@ export const LandingDropzone: React.FC<LandingDropzoneProps> = ({
           </button>
 
           <PWAInstallHeaderButton />
+
+          <button
+            type="button"
+            onClick={onToggleFullscreen}
+            title={
+              isFullscreen
+                ? "Sair da tela cheia (F)"
+                : "Tela cheia para ocultar a barra do navegador (F)"
+            }
+            aria-label={isFullscreen ? "Sair da tela cheia" : "Tela cheia"}
+            aria-pressed={isFullscreen}
+            className={`min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-xl backdrop-blur-md border text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              isFullscreen
+                ? "bg-cyan-500/20 border-cyan-400/50 text-cyan-200"
+                : "bg-black/60 hover:bg-black/80 border-white/15 hover:border-white/30 text-zinc-200 hover:text-white"
+            }`}
+          >
+            {isFullscreen ? (
+              <Minimize2 className="w-4 h-4 text-cyan-300" />
+            ) : (
+              <Maximize2 className="w-4 h-4" />
+            )}
+            <span className="hidden sm:inline">
+              {isFullscreen ? "Sair Tela Cheia" : "Tela Cheia"}
+            </span>
+          </button>
 
           <button
             type="button"

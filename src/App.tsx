@@ -1,12 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { Sparkles, ChevronLeft, ChevronRight, X } from "lucide-react";
+import { SlidersHorizontal } from "lucide-react";
 import type {
   BookFilter,
   BookLayout,
-  GuidedFocusTarget,
-  GuidedPanel,
-  PageAnalysisResult,
   PdfBookmark,
   PdfDocumentMeta,
   ReadingMode,
@@ -26,16 +23,10 @@ import {
 } from "./services/storageService";
 import {
   compileAllPdfPages,
-  compiledUrlToAiBase64,
   loadPdfFromFile,
-  renderPageForAI,
   revokeCompiledPages,
   type CompiledPageAsset,
 } from "./services/pdfService";
-import {
-  analyzePageWithAI,
-  getCachedPageAnalysis,
-} from "./services/aiVisionService";
 import {
   createCoverFromCompiledPage,
   generateStylizedCoverDataUrl,
@@ -51,107 +42,12 @@ import { BottomProgressBar } from "./components/BottomProgressBar";
 import { getSpreadPages, PageStage } from "./components/PageStage";
 import { BookCompileLoader } from "./components/BookCompileLoader";
 import { ShortcutsModal } from "./components/ShortcutsModal";
+import { ScreenLockControl } from "./components/ScreenLockControl";
+import { MobileToolsDrawer } from "./components/MobileToolsDrawer";
 import {
   OfflineIndicator,
   PWAInstallBanner,
 } from "./components/PWAInstallPrompt";
-
-function buildPageAnalysisOrder(totalPages: number, focusPage: number): number[] {
-  const limit = Math.min(totalPages, 36);
-  const clampedFocus = Math.max(1, Math.min(totalPages, focusPage));
-  const order: number[] = [clampedFocus];
-  let offset = 1;
-  while (order.length < limit) {
-    const forward = clampedFocus + offset;
-    const backward = clampedFocus - offset;
-    if (forward <= totalPages) order.push(forward);
-    if (order.length < limit && backward >= 1) order.push(backward);
-    if (forward > totalPages && backward < 1) break;
-    offset += 1;
-  }
-  return order;
-}
-
-function isNonRecoverableQuotaError(err: unknown): boolean {
-  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
-  return (
-    msg.includes("429") ||
-    msg.includes("403") ||
-    msg.includes("503") ||
-    msg.includes("quota") ||
-    msg.includes("limite") ||
-    msg.includes("resource_exhausted") ||
-    msg.includes("chave") ||
-    msg.includes("api key")
-  );
-}
-
-function filterPanelsByTarget(
-  panels: GuidedPanel[],
-  target: GuidedFocusTarget
-): GuidedPanel[] {
-  if (panels.length === 0) return [];
-  if (target === "quadro") {
-    const frames = panels.filter(
-      (p) => p.category === "quadro" || p.category === "impacto"
-    );
-    return frames.length > 0 ? frames : panels;
-  }
-  // Default: "balao" (includes balloons and high-action impact points)
-  const balloons = panels.filter(
-    (p) => p.category === "balao" || p.category === "impacto"
-  );
-  return balloons.length > 0 ? balloons : panels;
-}
-
-function findPanelAtPoint(
-  panels: GuidedPanel[],
-  normX: number,
-  normY: number,
-  maxSnapDistance = 135
-): number {
-  if (panels.length === 0) return -1;
-
-  // 1. Direct hit (prefer smallest area box if nested)
-  let bestHitIdx = -1;
-  let bestHitArea = Infinity;
-  const tol = 16;
-
-  panels.forEach((p, idx) => {
-    const [ymin, xmin, ymax, xmax] = p.box_2d;
-    if (
-      normX >= xmin - tol &&
-      normX <= xmax + tol &&
-      normY >= ymin - tol &&
-      normY <= ymax + tol
-    ) {
-      const area = Math.max(1, (xmax - xmin) * (ymax - ymin));
-      if (area < bestHitArea) {
-        bestHitArea = area;
-        bestHitIdx = idx;
-      }
-    }
-  });
-
-  if (bestHitIdx !== -1) return bestHitIdx;
-
-  // 2. Nearest box within snap distance
-  let nearestIdx = -1;
-  let nearestDist = maxSnapDistance;
-
-  panels.forEach((p, idx) => {
-    const [ymin, xmin, ymax, xmax] = p.box_2d;
-    const dx = Math.max(xmin - normX, 0, normX - xmax);
-    const dy = Math.max(ymin - normY, 0, normY - ymax);
-    const dist = Math.hypot(dx, dy);
-    if (dist < nearestDist) {
-      nearestDist = dist;
-      nearestIdx = idx;
-    }
-  });
-
-  return nearestIdx;
-}
 
 export default function App() {
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
@@ -196,15 +92,15 @@ export default function App() {
   const [doublePage, setDoublePage] = useState(false);
   const [spreadCoverSolo, setSpreadCoverSolo] = useState(true);
   const [zoom, setZoom] = useState(1);
-  const [guidedFocusTarget, setGuidedFocusTarget] =
-    useState<GuidedFocusTarget>("balao");
 
-  // Fullscreen state
+  // Fullscreen & Immersive Screen Lock state
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isScreenLocked, setIsScreenLocked] = useState(false);
 
-  // Auto-hiding UI chrome
+  // Auto-hiding UI chrome & Mobile Tools Drawer
   const [chromeVisible, setChromeVisible] = useState(true);
   const [chromePinned, setChromePinned] = useState(false);
+  const [showMobileTools, setShowMobileTools] = useState(false);
   const hideTimerRef = useRef<number | null>(null);
 
   // Toast notification
@@ -214,18 +110,12 @@ export default function App() {
   // Keyboard shortcuts modal
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
 
-  // AI Guided View state
-  const [guidedActive, setGuidedActive] = useState(false);
-  const [isAnalyzingAI, setIsAnalyzingAI] = useState(false);
-  const [analysisResult, setAnalysisResult] =
-    useState<PageAnalysisResult | null>(null);
-  const [guidedStepIndex, setGuidedStepIndex] = useState(0);
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
+  const historyGuardActiveRef = useRef(false);
 
   const filePickerRef = useRef<HTMLInputElement>(null);
   const compileAbortRef = useRef<AbortController | null>(null);
   const precompiledRef = useRef<Record<number, CompiledPageAsset>>({});
-  const analysisAbortRef = useRef<AbortController | null>(null);
-  const prefetchAbortRef = useRef<AbortController | null>(null);
   const pendingBookmarkJumpRef = useRef<{
     fileId: string;
     pageNumber: number;
@@ -279,9 +169,16 @@ export default function App() {
 
   const scheduleHideChrome = useCallback(() => {
     if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+    // Do not auto-hide bars on touch/mobile devices so tools never disappear mid-tap
+    const isTouchOrSmall =
+      typeof window !== "undefined" &&
+      (window.matchMedia?.("(pointer: coarse)").matches ||
+        window.innerWidth < 768);
+    if (isTouchOrSmall) return;
+
     hideTimerRef.current = window.setTimeout(() => {
       setChromeVisible(false);
-    }, 3200);
+    }, 3600);
   }, []);
 
   const revealChrome = useCallback(() => {
@@ -289,29 +186,214 @@ export default function App() {
     scheduleHideChrome();
   }, [scheduleHideChrome]);
 
-  // Listen to browser fullscreen state changes
+  // Listen to browser fullscreen state changes (standard + webkit)
   useEffect(() => {
     const onFullscreenChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      setIsFullscreen(Boolean(document.fullscreenElement || doc.webkitFullscreenElement));
     };
     document.addEventListener("fullscreenchange", onFullscreenChange);
-    return () =>
+    document.addEventListener("webkitfullscreenchange", onFullscreenChange);
+    return () => {
       document.removeEventListener("fullscreenchange", onFullscreenChange);
+      document.removeEventListener("webkitfullscreenchange", onFullscreenChange);
+    };
+  }, []);
+
+  const enterFullscreen = useCallback(
+    async (options?: { silentOnUnsupported?: boolean }) => {
+      const el = document.documentElement as HTMLElement & {
+        webkitRequestFullscreen?: () => Promise<void> | void;
+      };
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      if (document.fullscreenElement || doc.webkitFullscreenElement) {
+        return true;
+      }
+
+      try {
+        if (el.requestFullscreen) {
+          try {
+            await el.requestFullscreen({ navigationUI: "hide" });
+          } catch {
+            await el.requestFullscreen();
+          }
+          return true;
+        }
+        if (el.webkitRequestFullscreen) {
+          await el.webkitRequestFullscreen();
+          return true;
+        }
+      } catch {
+        // Fall through to unsupported hint
+      }
+
+      if (!options?.silentOnUnsupported) {
+        const isStandalone =
+          window.matchMedia("(display-mode: standalone)").matches ||
+          (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+        if (!isStandalone && /iphone|ipad|ipod/i.test(navigator.userAgent)) {
+          showToast(
+            "No iPhone, use Compartilhar → Adicionar à Tela de Início para ocultar a barra do Safari."
+          );
+        } else {
+          showToast("Tela cheia não permitida pelo navegador neste frame.");
+        }
+      }
+      return false;
+    },
+    [showToast]
+  );
+
+  const exitFullscreenSafe = useCallback(async () => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const nav = navigator as Navigator & {
+      keyboard?: { unlock?: () => void };
+    };
+    try {
+      nav.keyboard?.unlock?.();
+    } catch {
+      // ignore
+    }
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else if (doc.webkitFullscreenElement && doc.webkitExitFullscreen) {
+        await doc.webkitExitFullscreen();
+      }
+    } catch {
+      // ignore
+    }
   }, []);
 
   const handleToggleFullscreen = useCallback(async () => {
+    const doc = document as Document & { webkitFullscreenElement?: Element | null };
+    if (!document.fullscreenElement && !doc.webkitFullscreenElement) {
+      await enterFullscreen();
+    } else {
+      await exitFullscreenSafe();
+    }
+  }, [enterFullscreen, exitFullscreenSafe]);
+
+  const lockScreen = useCallback(async () => {
+    setIsScreenLocked(true);
+    setChromeVisible(false);
+    setChromePinned(false);
+    setShowMobileTools(false);
+    setShowShortcutsModal(false);
+
+    const enteredFs = await enterFullscreen({ silentOnUnsupported: true });
+
+    const nav = navigator as Navigator & {
+      wakeLock?: {
+        request: (type: "screen") => Promise<{ release: () => Promise<void> }>;
+      };
+      keyboard?: {
+        lock?: (keys?: string[]) => Promise<void>;
+      };
+    };
+
     try {
-      if (!document.fullscreenElement) {
-        await document.documentElement.requestFullscreen();
-      } else {
-        await document.exitFullscreen();
+      if (!wakeLockRef.current && nav.wakeLock?.request) {
+        wakeLockRef.current = await nav.wakeLock.request("screen");
       }
     } catch {
-      showToast("Modo tela cheia não permitido pelo navegador neste frame.");
+      // Wake Lock not supported or denied
     }
-  }, [showToast]);
 
-  // Open local PDF file, compile pages AND pre-analyze panels/balloons up-front together
+    try {
+      if (enteredFs && nav.keyboard?.lock) {
+        await nav.keyboard.lock(["Escape"]);
+      }
+    } catch {
+      // Keyboard Lock optional
+    }
+
+    if (!historyGuardActiveRef.current) {
+      historyGuardActiveRef.current = true;
+      try {
+        window.history.pushState({ komaScreenLock: true }, "");
+      } catch {
+        // ignore history error
+      }
+    }
+
+    showToast(
+      "Tela bloqueada e imersão ativa. Toque 2x ou segure o cadeado para desbloquear."
+    );
+  }, [enterFullscreen, showToast]);
+
+  const unlockScreen = useCallback(() => {
+    setIsScreenLocked(false);
+
+    if (wakeLockRef.current) {
+      wakeLockRef.current.release().catch(() => {});
+      wakeLockRef.current = null;
+    }
+
+    const nav = navigator as Navigator & {
+      keyboard?: { unlock?: () => void };
+    };
+    try {
+      nav.keyboard?.unlock?.();
+    } catch {
+      // ignore
+    }
+
+    if (historyGuardActiveRef.current) {
+      historyGuardActiveRef.current = false;
+      if (
+        (window.history.state as { komaScreenLock?: boolean } | null)
+          ?.komaScreenLock
+      ) {
+        window.history.back();
+      }
+    }
+
+    revealChrome();
+    showToast("Tela desbloqueada.");
+  }, [revealChrome, showToast]);
+
+  const handleToggleScreenLock = useCallback(() => {
+    if (isScreenLocked) {
+      unlockScreen();
+    } else {
+      void lockScreen();
+    }
+  }, [isScreenLocked, lockScreen, unlockScreen]);
+
+  // Prevent accidental page exit, browser back gesture, or reload while screen is locked
+  useEffect(() => {
+    if (!isScreenLocked) return;
+
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+
+    const handlePopState = () => {
+      if (historyGuardActiveRef.current) {
+        try {
+          window.history.pushState({ komaScreenLock: true }, "");
+        } catch {
+          // ignore
+        }
+        showToast("Tela bloqueada — toque 2x no cadeado para liberar a saída.");
+      }
+    };
+
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    window.addEventListener("popstate", handlePopState);
+
+    return () => {
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+      window.removeEventListener("popstate", handlePopState);
+    };
+  }, [isScreenLocked, showToast]);
+
+  // Open local PDF file and compile pages locally (100% offline, no AI calls)
   const openPdfFile = useCallback(
     async (file: File) => {
       compileAbortRef.current?.abort();
@@ -321,7 +403,6 @@ export default function App() {
       const fileId = buildFileId(file.name, file.size);
       const saved = loadDocumentState(fileId);
       const targetMode: ReadingMode = saved?.readingMode ?? "comic";
-      const shouldPreAnalyze = targetMode !== "book";
 
       setIsLoadingFile(true);
       setFileError(null);
@@ -356,7 +437,6 @@ export default function App() {
             ? Math.max(1, Math.min(loaded.numPages, saved.lastPage))
             : 1);
 
-        const compileMaxPct = shouldPreAnalyze ? 50 : 100;
         setCompileProgress({
           percent: 1,
           current: 0,
@@ -369,8 +449,8 @@ export default function App() {
           signal: controller.signal,
           onProgress: (completed, total) => {
             const percent = Math.min(
-              compileMaxPct,
-              Math.max(1, Math.round((completed / Math.max(1, total)) * compileMaxPct))
+              100,
+              Math.max(1, Math.round((completed / Math.max(1, total)) * 100))
             );
             setCompileProgress({
               percent,
@@ -386,94 +466,6 @@ export default function App() {
           revokeCompiledPages(compiled);
           loaded.cleanup().catch(() => {});
           return;
-        }
-
-        // Joint AI panel & speech-balloon analysis during load so clicking balloons is instant
-        if (shouldPreAnalyze && loaded.numPages > 0) {
-          const analyzeOrder = buildPageAnalysisOrder(
-            loaded.numPages,
-            restoredPage
-          );
-          const aiMode: ReadingMode = targetMode === "manga" ? "manga" : "comic";
-          let cursor = 0;
-          let completedAi = 0;
-          let haltPreAnalysis = false;
-
-          setCompileProgress({
-            percent: 50,
-            current: 0,
-            total: analyzeOrder.length,
-            statusLabel: `Analisando quadros · 0/${analyzeOrder.length}`,
-            fileName: file.name,
-          });
-
-          const aiWorker = async () => {
-            while (!haltPreAnalysis && !controller.signal.aborted) {
-              const idx = cursor;
-              cursor += 1;
-              if (idx >= analyzeOrder.length) break;
-
-              const pageNum = analyzeOrder[idx];
-              const compiledAsset = compiled[pageNum];
-
-              try {
-                const cached = await getCachedPageAnalysis({
-                  fileName: file.name,
-                  fileSize: file.size,
-                  pageNumber: pageNum,
-                  readingMode: aiMode,
-                });
-
-                if (!cached && compiledAsset && !controller.signal.aborted) {
-                  await analyzePageWithAI({
-                    fileName: file.name,
-                    fileSize: file.size,
-                    pageNumber: pageNum,
-                    readingMode: aiMode,
-                    getImageBase64: () =>
-                      compiledUrlToAiBase64(compiledAsset.url),
-                    signal: controller.signal,
-                  });
-                }
-              } catch (aiErr) {
-                if (
-                  aiErr instanceof Error &&
-                  aiErr.message === "ABORTED"
-                ) {
-                  return;
-                }
-                if (isNonRecoverableQuotaError(aiErr)) {
-                  haltPreAnalysis = true;
-                }
-              }
-
-              completedAi += 1;
-              if (!controller.signal.aborted) {
-                const pct = Math.min(
-                  100,
-                  50 + Math.round((completedAi / analyzeOrder.length) * 50)
-                );
-                setCompileProgress({
-                  percent: pct,
-                  current: completedAi,
-                  total: analyzeOrder.length,
-                  statusLabel: `Analisando quadros · ${completedAi}/${analyzeOrder.length}`,
-                  fileName: file.name,
-                });
-              }
-            }
-          };
-
-          const aiWorkersCount = Math.min(3, analyzeOrder.length);
-          await Promise.all(
-            Array.from({ length: aiWorkersCount }, () => aiWorker())
-          );
-
-          if (controller.signal.aborted) {
-            revokeCompiledPages(compiled);
-            loaded.cleanup().catch(() => {});
-            return;
-          }
         }
 
         revokeCompiledPages(precompiledRef.current);
@@ -518,10 +510,6 @@ export default function App() {
         setDoublePage(saved?.doublePage ?? false);
         setSpreadCoverSolo(saved?.spreadCoverSolo ?? true);
         setZoom(saved?.zoom ?? 1);
-        setGuidedFocusTarget(saved?.guidedFocusTarget ?? "balao");
-        setGuidedActive(false);
-        setAnalysisResult(null);
-        setGuidedStepIndex(0);
         revealChrome();
 
         if (bookmarkTargetPage !== null) {
@@ -576,7 +564,7 @@ export default function App() {
       doublePage,
       spreadCoverSolo,
       zoom,
-      guidedFocusTarget,
+      guidedFocusTarget: "balao",
       updatedAt: Date.now(),
     });
     setRecentHistory(loadRecentHistory());
@@ -591,199 +579,11 @@ export default function App() {
     doublePage,
     spreadCoverSolo,
     zoom,
-    guidedFocusTarget,
   ]);
-
-  // Filtered panels based on user's choice ("balao" vs "quadro")
-  const filteredPanels = useMemo(() => {
-    if (!analysisResult) return [];
-    return filterPanelsByTarget(analysisResult.panels, guidedFocusTarget);
-  }, [analysisResult, guidedFocusTarget]);
-
-  // Background prefetch of next page (currentPage + 1) into IndexedDB
-  const scheduleNextPagePrefetch = useCallback(
-    (activePage: number, mode: ReadingMode) => {
-      if (!pdfDoc || !docMeta) return;
-      const nextPage = activePage + 1;
-      if (nextPage > docMeta.totalPages) return;
-
-      prefetchAbortRef.current?.abort();
-      const controller = new AbortController();
-      prefetchAbortRef.current = controller;
-
-      const effectiveMode: ReadingMode = mode === "book" ? "comic" : mode;
-
-      // Delay slightly so current page UI settles and rapid flips do not burn extra quota
-      const timerId = window.setTimeout(async () => {
-        if (controller.signal.aborted) return;
-        try {
-          const alreadyCached = await getCachedPageAnalysis({
-            fileName: docMeta.fileName,
-            fileSize: docMeta.fileSize,
-            pageNumber: nextPage,
-            readingMode: effectiveMode,
-          });
-          if (alreadyCached || controller.signal.aborted) return;
-
-          await analyzePageWithAI({
-            fileName: docMeta.fileName,
-            fileSize: docMeta.fileSize,
-            pageNumber: nextPage,
-            readingMode: effectiveMode,
-            getImageBase64: () => renderPageForAI(pdfDoc, nextPage),
-            signal: controller.signal,
-          });
-        } catch {
-          // Prefetch fails silently in background
-        }
-      }, 1400);
-
-      controller.signal.addEventListener("abort", () =>
-        window.clearTimeout(timerId)
-      );
-    },
-    [pdfDoc, docMeta]
-  );
-
-  // Run AI analysis on current page when Guided View is active
-  const runGuidedAnalysisForPage = useCallback(
-    async (
-      pageNum: number,
-      mode: ReadingMode,
-      focusTarget: GuidedFocusTarget,
-      startFromEnd = false,
-      tapPoint?: { x: number; y: number }
-    ) => {
-      if (!docMeta || !pdfDoc) return;
-
-      analysisAbortRef.current?.abort();
-      const controller = new AbortController();
-      analysisAbortRef.current = controller;
-
-      const effectiveMode: ReadingMode = mode === "book" ? "comic" : mode;
-      const cached = await getCachedPageAnalysis({
-        fileName: docMeta.fileName,
-        fileSize: docMeta.fileSize,
-        pageNumber: pageNum,
-        readingMode: effectiveMode,
-      });
-
-      if (controller.signal.aborted) return;
-
-      const resolveStartIndex = (visibleList: GuidedPanel[]): number => {
-        if (tapPoint) {
-          const hitIdx = findPanelAtPoint(visibleList, tapPoint.x, tapPoint.y);
-          if (hitIdx !== -1) return hitIdx;
-        }
-        return startFromEnd ? Math.max(0, visibleList.length - 1) : 0;
-      };
-
-      if (cached) {
-        if (cached.panels.length === 0) {
-          showToast("Nenhum balão ou quadro distinto encontrado nesta página.");
-          setGuidedActive(false);
-          setAnalysisResult(null);
-          return;
-        }
-        setAnalysisResult(cached);
-        const visibleList = filterPanelsByTarget(cached.panels, focusTarget);
-        const startIdx = resolveStartIndex(visibleList);
-        setGuidedStepIndex(startIdx);
-        scheduleNextPagePrefetch(pageNum, mode);
-        return;
-      }
-
-      setIsAnalyzingAI(true);
-      try {
-        const precompiledAsset = precompiledRef.current[pageNum];
-        const result = await analyzePageWithAI({
-          fileName: docMeta.fileName,
-          fileSize: docMeta.fileSize,
-          pageNumber: pageNum,
-          readingMode: effectiveMode,
-          getImageBase64: () =>
-            precompiledAsset
-              ? compiledUrlToAiBase64(precompiledAsset.url)
-              : renderPageForAI(pdfDoc, pageNum),
-          signal: controller.signal,
-        });
-
-        if (controller.signal.aborted) return;
-
-        if (result.panels.length === 0) {
-          showToast("Nenhum balão ou quadro distinto encontrado nesta página.");
-          setGuidedActive(false);
-          setAnalysisResult(null);
-          return;
-        }
-
-        setAnalysisResult(result);
-        const visibleList = filterPanelsByTarget(result.panels, focusTarget);
-        const startIdx = resolveStartIndex(visibleList);
-        setGuidedStepIndex(startIdx);
-        scheduleNextPagePrefetch(pageNum, mode);
-      } catch (err) {
-        if (err instanceof Error && err.message === "ABORTED") return;
-        const msg =
-          err instanceof Error
-            ? err.message
-            : "Erro ao analisar a página com a IA.";
-        showToast(msg);
-        setGuidedActive(false);
-        setAnalysisResult(null);
-      } finally {
-        if (!controller.signal.aborted) {
-          setIsAnalyzingAI(false);
-        }
-      }
-    },
-    [docMeta, pdfDoc, showToast, scheduleNextPagePrefetch]
-  );
-
-  // Toggle Guided View button
-  const handleToggleGuided = useCallback(() => {
-    if (!docMeta) return;
-
-    if (guidedActive) {
-      analysisAbortRef.current?.abort();
-      prefetchAbortRef.current?.abort();
-      setGuidedActive(false);
-      setIsAnalyzingAI(false);
-      setAnalysisResult(null);
-      setGuidedStepIndex(0);
-      return;
-    }
-
-    if (readingMode === "book" && bookLayout === "continuous") {
-      setBookLayout("single");
-    }
-
-    setGuidedActive(true);
-    runGuidedAnalysisForPage(currentPage, readingMode, guidedFocusTarget);
-  }, [
-    docMeta,
-    guidedActive,
-    readingMode,
-    bookLayout,
-    currentPage,
-    guidedFocusTarget,
-    runGuidedAnalysisForPage,
-  ]);
-
-  // Switch between Balão and Quadro focus cleanly
-  const handleChangeGuidedFocusTarget = useCallback(
-    (target: GuidedFocusTarget) => {
-      setGuidedFocusTarget(target);
-      if (guidedActive && analysisResult) {
-        setGuidedStepIndex(0);
-      }
-    },
-    [guidedActive, analysisResult]
-  );
 
   // Navigate to a specific page
   const goToPage = useCallback(
-    (targetPage: number, startFromEndInGuided = false) => {
+    (targetPage: number) => {
       if (!docMeta) return;
       const clamped = Math.max(1, Math.min(docMeta.totalPages, targetPage));
       if (clamped === currentPage) return;
@@ -797,27 +597,8 @@ export default function App() {
           el.scrollIntoView({ behavior: "smooth", block: "start" });
         }
       }
-
-      if (guidedActive) {
-        setAnalysisResult(null);
-        setGuidedStepIndex(0);
-        runGuidedAnalysisForPage(
-          clamped,
-          readingMode,
-          guidedFocusTarget,
-          startFromEndInGuided
-        );
-      }
     },
-    [
-      docMeta,
-      currentPage,
-      readingMode,
-      bookLayout,
-      guidedActive,
-      guidedFocusTarget,
-      runGuidedAnalysisForPage,
-    ]
+    [docMeta, currentPage, readingMode, bookLayout]
   );
 
   // Bookmark handlers (saved in localStorage)
@@ -868,23 +649,9 @@ export default function App() {
     [docMeta, goToPage, showToast]
   );
 
-  // Advance (Next Balloon/Panel -> Next Page or Next Double Spread)
+  // Advance (Next Page or Next Double Spread)
   const handleAdvance = useCallback(() => {
     if (!docMeta) return;
-
-    if (guidedActive && filteredPanels.length > 0) {
-      const nextStep = guidedStepIndex + 1;
-      if (nextStep < filteredPanels.length) {
-        setGuidedStepIndex(nextStep);
-        return;
-      }
-      if (currentPage < docMeta.totalPages) {
-        goToPage(currentPage + 1, false);
-      } else {
-        showToast("Você chegou à última página.");
-      }
-      return;
-    }
 
     const isWide =
       doublePage &&
@@ -909,33 +676,17 @@ export default function App() {
     }
   }, [
     docMeta,
-    guidedActive,
-    filteredPanels,
-    guidedStepIndex,
     currentPage,
     doublePage,
     readingMode,
     bookLayout,
     spreadCoverSolo,
     goToPage,
-    showToast,
   ]);
 
-  // Retreat (Prev Balloon/Panel -> Prev Page or Prev Double Spread)
+  // Retreat (Prev Page or Prev Double Spread)
   const handleRetreat = useCallback(() => {
     if (!docMeta) return;
-
-    if (guidedActive && filteredPanels.length > 0) {
-      const prevStep = guidedStepIndex - 1;
-      if (prevStep >= 0) {
-        setGuidedStepIndex(prevStep);
-        return;
-      }
-      if (currentPage > 1) {
-        goToPage(currentPage - 1, true);
-      }
-      return;
-    }
 
     const isWide =
       doublePage &&
@@ -960,9 +711,6 @@ export default function App() {
     }
   }, [
     docMeta,
-    guidedActive,
-    filteredPanels,
-    guidedStepIndex,
     currentPage,
     doublePage,
     readingMode,
@@ -971,29 +719,17 @@ export default function App() {
     goToPage,
   ]);
 
-  // Re-analyze if mode changes between Manga (RTL) and Comic (LTR) while Guided View is active
   const handleChangeReadingMode = useCallback(
     (newMode: ReadingMode) => {
       setReadingMode(newMode);
       if (newMode !== "book" && bookLayout === "continuous") {
         setBookLayout("single");
       }
-      if (guidedActive) {
-        setAnalysisResult(null);
-        setGuidedStepIndex(0);
-        runGuidedAnalysisForPage(currentPage, newMode, guidedFocusTarget);
-      }
     },
-    [
-      bookLayout,
-      guidedActive,
-      currentPage,
-      guidedFocusTarget,
-      runGuidedAnalysisForPage,
-    ]
+    [bookLayout]
   );
 
-  // Keyboard shortcuts (respects Manga RTL vs Comic/Book LTR)
+  // Keyboard shortcuts (respects Manga RTL vs Comic/Book LTR + Manual Zoom)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -1006,7 +742,7 @@ export default function App() {
         return;
       }
 
-      if (e.key === "?") {
+      if (e.key === "?" && !isScreenLocked) {
         e.preventDefault();
         setShowShortcutsModal((prev) => !prev);
         return;
@@ -1020,7 +756,20 @@ export default function App() {
         return;
       }
 
-      if (!pdfDoc || !docMeta) return;
+      if (showMobileTools) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setShowMobileTools(false);
+        }
+        return;
+      }
+
+      if (!pdfDoc || !docMeta) {
+        if (e.key.toLowerCase() === "f") {
+          handleToggleFullscreen();
+        }
+        return;
+      }
 
       const isManga = readingMode === "manga";
 
@@ -1037,19 +786,27 @@ export default function App() {
           e.preventDefault();
           handleAdvance();
         }
+      } else if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        setZoom((z) => Math.min(4, Number((z + 0.2).toFixed(2))));
+      } else if (e.key === "-") {
+        e.preventDefault();
+        setZoom((z) => Math.max(0.7, Number((z - 0.2).toFixed(2))));
+      } else if (e.key === "0") {
+        e.preventDefault();
+        setZoom(1);
       } else if (e.key === "Home") {
         e.preventDefault();
         goToPage(1);
       } else if (e.key === "End") {
         e.preventDefault();
         goToPage(docMeta.totalPages);
-      } else if (e.key === "Escape" && guidedActive) {
-        e.preventDefault();
-        handleToggleGuided();
-      } else if (e.key.toLowerCase() === "h") {
+      } else if (e.key.toLowerCase() === "h" && !isScreenLocked) {
         setChromeVisible((prev) => !prev);
       } else if (e.key.toLowerCase() === "f") {
         handleToggleFullscreen();
+      } else if (e.key.toLowerCase() === "l") {
+        handleToggleScreenLock();
       }
     };
 
@@ -1057,36 +814,38 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     showShortcutsModal,
+    showMobileTools,
+    isScreenLocked,
     pdfDoc,
     docMeta,
     readingMode,
     bookLayout,
-    guidedActive,
     handleAdvance,
     handleRetreat,
     goToPage,
-    handleToggleGuided,
     handleToggleFullscreen,
+    handleToggleScreenLock,
   ]);
 
-  // Reveal chrome when mouse moves near top or bottom edges
+  // Reveal chrome when mouse moves near top or bottom edges (desktop only; disabled while locked)
   useEffect(() => {
-    if (!pdfDoc) return;
+    if (!pdfDoc || isScreenLocked) return;
     const onMouseMove = (e: MouseEvent) => {
+      if (window.matchMedia?.("(pointer: coarse)").matches) return;
       if (e.clientY < 72 || e.clientY > window.innerHeight - 72) {
         revealChrome();
       }
     };
     window.addEventListener("mousemove", onMouseMove);
     return () => window.removeEventListener("mousemove", onMouseMove);
-  }, [pdfDoc, revealChrome]);
+  }, [pdfDoc, isScreenLocked, revealChrome]);
 
   const handleExitReader = useCallback(() => {
+    if (isScreenLocked) {
+      unlockScreen();
+    }
+    setShowMobileTools(false);
     compileAbortRef.current?.abort();
-    analysisAbortRef.current?.abort();
-    prefetchAbortRef.current?.abort();
-    setGuidedActive(false);
-    setAnalysisResult(null);
     revokeCompiledPages(precompiledRef.current);
     precompiledRef.current = {};
     setPrecompiledPages({});
@@ -1097,7 +856,7 @@ export default function App() {
     setDocMeta(null);
     setRecentHistory(loadRecentHistory());
     setBookmarks(loadAllBookmarks());
-  }, []);
+  }, [isScreenLocked, unlockScreen]);
 
   if (!pdfDoc || !docMeta) {
     return (
@@ -1119,6 +878,8 @@ export default function App() {
           bookmarks={bookmarks}
           onSelectBookmark={handleJumpToBookmark}
           onRemoveBookmark={handleRemoveBookmark}
+          isFullscreen={isFullscreen}
+          onToggleFullscreen={handleToggleFullscreen}
           onOpenShortcuts={() => setShowShortcutsModal(true)}
           isLoading={isLoadingFile}
           errorMessage={fileError}
@@ -1142,17 +903,15 @@ export default function App() {
     );
   }
 
-  const activePanel =
-    guidedActive && filteredPanels.length > 0
-      ? filteredPanels[guidedStepIndex] ?? null
-      : null;
-
   return (
     <div
-      className="relative w-screen h-screen overflow-hidden bg-[#09090B] text-zinc-100"
+      className={`relative w-screen h-screen overflow-hidden overscroll-none bg-[#09090B] text-zinc-100 ${
+        isScreenLocked ? "select-none" : ""
+      }`}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
+        if (isScreenLocked) return;
         const file = e.dataTransfer.files?.[0];
         if (
           file &&
@@ -1197,11 +956,6 @@ export default function App() {
         onToggleSpreadCoverSolo={() => setSpreadCoverSolo((prev) => !prev)}
         zoom={zoom}
         onChangeZoom={setZoom}
-        guidedActive={guidedActive}
-        isAnalyzingAI={isAnalyzingAI}
-        onToggleGuided={handleToggleGuided}
-        guidedFocusTarget={guidedFocusTarget}
-        onChangeGuidedFocusTarget={handleChangeGuidedFocusTarget}
         currentPage={currentPage}
         currentFileId={docMeta.fileId}
         isCurrentPageBookmarked={isCurrentPageBookmarked}
@@ -1211,6 +965,9 @@ export default function App() {
         onRemoveBookmark={handleRemoveBookmark}
         isFullscreen={isFullscreen}
         onToggleFullscreen={handleToggleFullscreen}
+        isScreenLocked={isScreenLocked}
+        onToggleScreenLock={handleToggleScreenLock}
+        onOpenMobileTools={() => setShowMobileTools(true)}
         onOpenShortcuts={() => setShowShortcutsModal(true)}
         onOpenNewFile={() => filePickerRef.current?.click()}
         onExitReader={handleExitReader}
@@ -1230,144 +987,16 @@ export default function App() {
         doublePage={doublePage}
         spreadCoverSolo={spreadCoverSolo}
         zoom={zoom}
-        guidedActive={guidedActive}
-        isAnalyzingAI={isAnalyzingAI}
-        guidedPanels={filteredPanels}
-        guidedStepIndex={guidedStepIndex}
+        onChangeZoom={setZoom}
+        isScreenLocked={isScreenLocked}
         onAdvance={handleAdvance}
         onRetreat={handleRetreat}
-        onCloseGuided={() => {
-          setGuidedActive(false);
-        }}
-        onPageTapAtPoint={(tappedPage, normX, normY) => {
-          // Book mode without Guided View preserves classic center-tap chrome toggle
-          if (readingMode === "book" && !guidedActive) {
-            if (chromeVisible) setChromeVisible(false);
-            else revealChrome();
-            return;
-          }
-
-          // Already zoomed in on current page
-          if (guidedActive && analysisResult && tappedPage === currentPage) {
-            const idx = findPanelAtPoint(filteredPanels, normX, normY);
-            if (idx !== -1 && idx !== guidedStepIndex) {
-              setGuidedStepIndex(idx);
-            } else if (idx === guidedStepIndex) {
-              handleAdvance();
-            } else {
-              // Tap outside balloons zooms back out to full page
-              setGuidedActive(false);
-            }
-            return;
-          }
-
-          // Tap directly on a balloon from full page or double-page spread
-          if (tappedPage !== currentPage) {
-            setCurrentPage(tappedPage);
-          }
-          setGuidedActive(true);
-          runGuidedAnalysisForPage(
-            tappedPage,
-            readingMode,
-            guidedFocusTarget,
-            false,
-            { x: normX, y: normY }
-          );
-        }}
         onPageVisibleInContinuous={(p) => setCurrentPage(p)}
         onCenterTap={() => {
-          if (chromeVisible) {
-            setChromeVisible(false);
-          } else {
-            revealChrome();
-          }
+          if (isScreenLocked) return;
+          setChromeVisible((prev) => !prev);
         }}
       />
-
-      {/* Guided View Compact Stepper HUD with Balão / Quadro switcher */}
-      {guidedActive && filteredPanels.length > 0 && (
-        <div
-          className={`fixed left-1/2 -translate-x-1/2 z-40 transition-all duration-300 ${
-            chromeVisible || chromePinned ? "bottom-16" : "bottom-5"
-          }`}
-        >
-          <div className="flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-[#131317]/94 backdrop-blur-md border border-white/14 shadow-2xl max-w-[94vw]">
-            <Sparkles className="w-3.5 h-3.5 text-[#E86F3A] shrink-0" />
-
-            {/* Balão vs Quadro Quick Switch */}
-            <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-white/6 border border-white/10 shrink-0">
-              <button
-                type="button"
-                onClick={() => handleChangeGuidedFocusTarget("balao")}
-                className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
-                  guidedFocusTarget === "balao"
-                    ? "bg-[#E86F3A] text-zinc-950 font-semibold"
-                    : "text-zinc-400 hover:text-white"
-                }`}
-              >
-                Balões
-              </button>
-              <button
-                type="button"
-                onClick={() => handleChangeGuidedFocusTarget("quadro")}
-                className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
-                  guidedFocusTarget === "quadro"
-                    ? "bg-[#E86F3A] text-zinc-950 font-semibold"
-                    : "text-zinc-400 hover:text-white"
-                }`}
-              >
-                Quadros
-              </button>
-            </div>
-
-            <span className="text-xs font-mono-num text-zinc-200 whitespace-nowrap">
-              {guidedStepIndex + 1}/{filteredPanels.length}
-            </span>
-
-            {activePanel?.summary && (
-              <span className="hidden md:inline text-xs text-zinc-400 truncate max-w-[200px]">
-                · {activePanel.summary}
-              </span>
-            )}
-
-            <div className="flex items-center gap-1 ml-0.5">
-              <button
-                type="button"
-                onClick={
-                  readingMode === "manga" ? handleAdvance : handleRetreat
-                }
-                aria-label={
-                  readingMode === "manga" ? "Próximo foco" : "Foco anterior"
-                }
-                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg bg-white/8 hover:bg-white/16 text-zinc-100 cursor-pointer"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={
-                  readingMode === "manga" ? handleRetreat : handleAdvance
-                }
-                aria-label={
-                  readingMode === "manga" ? "Foco anterior" : "Próximo foco"
-                }
-                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg bg-[#E86F3A] hover:bg-[#D55E2B] text-zinc-950 cursor-pointer"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={handleToggleGuided}
-                aria-label="Sair da leitura guiada"
-                title="Sair da leitura guiada (Esc)"
-                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       <BottomProgressBar
         visible={chromeVisible}
@@ -1396,9 +1025,65 @@ export default function App() {
             goToPage(currentPage + 1);
           }
         }}
-        guidedActive={guidedActive}
-        guidedStepIndex={guidedStepIndex}
-        guidedTotalSteps={filteredPanels.length}
+        isScreenLocked={isScreenLocked}
+      />
+
+      {/* Persistent Mobile Floating Tools Button (always reachable during reading) */}
+      {!isScreenLocked && (
+        <button
+          type="button"
+          onClick={() => setShowMobileTools(true)}
+          title="Abrir ferramentas de leitura"
+          aria-label="Abrir ferramentas de leitura"
+          className={`md:hidden fixed right-3.5 z-40 min-h-[46px] min-w-[46px] px-3 rounded-full bg-[#15161E]/92 hover:bg-[#1E202B] backdrop-blur-md border border-[#E86F3A]/55 text-zinc-100 shadow-[0_8px_28px_rgba(0,0,0,0.65)] flex items-center justify-center gap-1.5 cursor-pointer transition-all duration-300 ${
+            chromeVisible || chromePinned ? "bottom-16" : "bottom-4"
+          }`}
+        >
+          <SlidersHorizontal className="w-4 h-4 text-[#E86F3A]" />
+          <span className="text-[11px] font-semibold">Ferramentas</span>
+        </button>
+      )}
+
+      <MobileToolsDrawer
+        isOpen={showMobileTools && !isScreenLocked}
+        onClose={() => setShowMobileTools(false)}
+        fileName={docMeta.fileName}
+        currentPage={currentPage}
+        totalPages={docMeta.totalPages}
+        currentFileId={docMeta.fileId}
+        readingMode={readingMode}
+        onChangeReadingMode={handleChangeReadingMode}
+        bookLayout={bookLayout}
+        onChangeBookLayout={(layout) => {
+          setBookLayout(layout);
+          if (layout === "continuous" && doublePage) {
+            setDoublePage(false);
+          }
+        }}
+        zoom={zoom}
+        onChangeZoom={setZoom}
+        bookFilter={bookFilter}
+        onChangeBookFilter={setBookFilter}
+        blueLightFilter={blueLightFilter}
+        onChangeBlueLightFilter={setBlueLightFilter}
+        pageBrightness={pageBrightness}
+        onChangePageBrightness={setPageBrightness}
+        isCurrentPageBookmarked={isCurrentPageBookmarked}
+        onToggleBookmark={handleToggleBookmark}
+        bookmarks={bookmarks}
+        onJumpToBookmark={handleJumpToBookmark}
+        onRemoveBookmark={handleRemoveBookmark}
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={handleToggleFullscreen}
+        onLockScreen={() => void lockScreen()}
+        onOpenShortcuts={() => setShowShortcutsModal(true)}
+        onOpenNewFile={() => filePickerRef.current?.click()}
+        onExitReader={handleExitReader}
+      />
+
+      <ScreenLockControl
+        isLocked={isScreenLocked}
+        onUnlock={unlockScreen}
       />
 
       {/* Centered Book Compilation Loader when switching PDFs inside Reader */}

@@ -23,9 +23,7 @@ interface BottomProgressBarProps {
   onSelectPage: (page: number) => void;
   onPrevPage: () => void;
   onNextPage: () => void;
-  guidedActive: boolean;
-  guidedStepIndex: number;
-  guidedTotalSteps: number;
+  isScreenLocked?: boolean;
 }
 
 export const BottomProgressBar: React.FC<BottomProgressBarProps> = ({
@@ -39,16 +37,20 @@ export const BottomProgressBar: React.FC<BottomProgressBarProps> = ({
   onSelectPage,
   onPrevPage,
   onNextPage,
-  guidedActive,
-  guidedStepIndex,
-  guidedTotalSteps,
+  isScreenLocked = false,
 }) => {
   const [jumpInput, setJumpInput] = useState(String(currentPage));
   const [showThumbnails, setShowThumbnails] = useState(false);
   const [thumbs, setThumbs] = useState<Record<number, string>>({});
 
   const isManga = readingMode === "manga";
-  const isShown = visible || pinned || showThumbnails;
+  const isShown = !isScreenLocked && (visible || pinned || showThumbnails);
+
+  useEffect(() => {
+    if (isScreenLocked && showThumbnails) {
+      setShowThumbnails(false);
+    }
+  }, [isScreenLocked, showThumbnails]);
 
   useEffect(() => {
     setJumpInput(String(currentPage));
@@ -228,19 +230,8 @@ export const BottomProgressBar: React.FC<BottomProgressBarProps> = ({
             <ChevronRight className="w-4 h-4" />
           </button>
 
-          {/* Page Jump Form & Guided Counter */}
+          {/* Page Jump Form */}
           <div className="flex items-center gap-2 shrink-0 text-xs text-zinc-400">
-            {guidedActive && guidedTotalSteps > 0 && (
-              <>
-                <span className="hidden sm:inline font-mono-num text-[#F59E6C]">
-                  Balão {guidedStepIndex + 1}/{guidedTotalSteps}
-                </span>
-                <span className="hidden sm:inline" aria-hidden="true">
-                  ·
-                </span>
-              </>
-            )}
-
             <form
               onSubmit={handleJumpSubmit}
               className="flex items-center gap-1"
