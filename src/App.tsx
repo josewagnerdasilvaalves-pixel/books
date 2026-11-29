@@ -36,6 +36,15 @@ import {
   analyzePageWithAI,
   getCachedPageAnalysis,
 } from "./services/aiVisionService";
+import {
+  createCoverFromCompiledPage,
+  generateStylizedCoverDataUrl,
+} from "./services/coverService";
+import {
+  getAllCoversFromIndexedDB,
+  removeCoverFromIndexedDB,
+  saveCoverToIndexedDB,
+} from "./services/indexedDbCache";
 import { LandingDropzone } from "./components/LandingDropzone";
 import { RetractableHeader } from "./components/RetractableHeader";
 import { BottomProgressBar } from "./components/BottomProgressBar";
@@ -158,6 +167,9 @@ export default function App() {
   const [recentHistory, setRecentHistory] = useState<SavedReadingState[]>(() =>
     loadRecentHistory()
   );
+  const [coversByFileId, setCoversByFileId] = useState<Record<string, string>>(
+    {}
+  );
   const [bookmarks, setBookmarks] = useState<PdfBookmark[]>(() =>
     loadAllBookmarks()
   );
@@ -221,6 +233,37 @@ export default function App() {
       revokeCompiledPages(precompiledRef.current);
     };
   }, []);
+
+  // Load saved cover thumbnails from IndexedDB and backfill styled covers for older cached entries
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const storedCovers = await getAllCoversFromIndexedDB();
+      if (cancelled) return;
+
+      const merged = { ...storedCovers };
+      for (const item of recentHistory) {
+        if (!merged[item.fileId]) {
+          const fallbackCover = generateStylizedCoverDataUrl({
+            fileName: item.fileName,
+            readingMode: item.readingMode,
+          });
+          if (fallbackCover) {
+            merged[item.fileId] = fallbackCover;
+            void saveCoverToIndexedDB(item.fileId, fallbackCover);
+          }
+        }
+      }
+
+      if (!cancelled) {
+        setCoversByFileId(merged);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [recentHistory]);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -432,6 +475,19 @@ export default function App() {
         revokeCompiledPages(precompiledRef.current);
         precompiledRef.current = compiled;
         setPrecompiledPages(compiled);
+
+        // Extract and persist Page 1 cover thumbnail into IndexedDB cache
+        void (async () => {
+          const coverUrl = await createCoverFromCompiledPage({
+            page1Url: compiled[1]?.url,
+            fileName: file.name,
+            readingMode: targetMode,
+          });
+          if (coverUrl) {
+            await saveCoverToIndexedDB(fileId, coverUrl);
+            setCoversByFileId((prev) => ({ ...prev, [fileId]: coverUrl }));
+          }
+        })();
 
         setPdfDoc((prev) => {
           if (prev) {
@@ -1045,8 +1101,15 @@ export default function App() {
         <LandingDropzone
           onFileSelected={openPdfFile}
           recentHistory={recentHistory}
+          coversByFileId={coversByFileId}
           onRemoveHistory={(fileId) => {
             removeHistoryItem(fileId);
+            void removeCoverFromIndexedDB(fileId);
+            setCoversByFileId((prev) => {
+              const next = { ...prev };
+              delete next[fileId];
+              return next;
+            });
             setRecentHistory(loadRecentHistory());
           }}
           bookmarks={bookmarks}

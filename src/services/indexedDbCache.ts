@@ -1,8 +1,9 @@
 import type { PageAnalysisResult } from "../types/reader";
 
 const DB_NAME = "koma_ai_cache_db";
-const DB_VERSION = 5;
+const DB_VERSION = 6;
 const STORE_NAME = "page_analysis";
+const COVERS_STORE = "doc_covers";
 
 export interface CachedAnalysisRecord {
   key: string;
@@ -11,6 +12,12 @@ export interface CachedAnalysisRecord {
   pageNumber: number;
   readingMode: string;
   result: PageAnalysisResult;
+  updatedAt: number;
+}
+
+export interface CachedCoverRecord {
+  fileId: string;
+  dataUrl: string;
   updatedAt: number;
 }
 
@@ -39,6 +46,13 @@ function openDatabase(): Promise<IDBDatabase> {
         store.createIndex("by_updatedAt", "updatedAt", { unique: false });
       } else if (event.oldVersion < 5 && request.transaction) {
         request.transaction.objectStore(STORE_NAME).clear();
+      }
+
+      if (!db.objectStoreNames.contains(COVERS_STORE)) {
+        const coverStore = db.createObjectStore(COVERS_STORE, {
+          keyPath: "fileId",
+        });
+        coverStore.createIndex("by_updatedAt", "updatedAt", { unique: false });
       }
     };
 
@@ -97,5 +111,69 @@ export async function saveAnalysisToIndexedDB(params: {
     });
   } catch {
     // Gracefully ignore storage errors in restricted environments
+  }
+}
+
+export async function saveCoverToIndexedDB(
+  fileId: string,
+  dataUrl: string
+): Promise<void> {
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(COVERS_STORE, "readwrite");
+      const store = tx.objectStore(COVERS_STORE);
+      const record: CachedCoverRecord = {
+        fileId,
+        dataUrl,
+        updatedAt: Date.now(),
+      };
+      store.put(record);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export async function getAllCoversFromIndexedDB(): Promise<
+  Record<string, string>
+> {
+  try {
+    const db = await openDatabase();
+    return await new Promise<Record<string, string>>((resolve) => {
+      const tx = db.transaction(COVERS_STORE, "readonly");
+      const store = tx.objectStore(COVERS_STORE);
+      const req = store.getAll();
+
+      req.onsuccess = () => {
+        const rows = (req.result as CachedCoverRecord[] | undefined) ?? [];
+        const map: Record<string, string> = {};
+        rows.forEach((row) => {
+          if (row?.fileId && row?.dataUrl) {
+            map[row.fileId] = row.dataUrl;
+          }
+        });
+        resolve(map);
+      };
+      req.onerror = () => resolve({});
+    });
+  } catch {
+    return {};
+  }
+}
+
+export async function removeCoverFromIndexedDB(fileId: string): Promise<void> {
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(COVERS_STORE, "readwrite");
+      tx.objectStore(COVERS_STORE).delete(fileId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore
   }
 }
