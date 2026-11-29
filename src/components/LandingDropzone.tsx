@@ -5,6 +5,7 @@ import {
   BookOpen,
   FileUp,
   Flame,
+  HelpCircle,
   Layers,
   Palette,
   Sparkles,
@@ -26,6 +27,7 @@ interface LandingDropzoneProps {
   bookmarks: PdfBookmark[];
   onSelectBookmark: (bookmark: PdfBookmark) => void;
   onRemoveBookmark: (bookmarkId: string) => void;
+  onOpenShortcuts: () => void;
   isLoading: boolean;
   errorMessage: string | null;
 }
@@ -80,6 +82,7 @@ export const LandingDropzone: React.FC<LandingDropzoneProps> = ({
   bookmarks,
   onSelectBookmark,
   onRemoveBookmark,
+  onOpenShortcuts,
   isLoading,
   errorMessage,
 }) => {
@@ -161,6 +164,16 @@ export const LandingDropzone: React.FC<LandingDropzoneProps> = ({
             <span className="font-mecha font-semibold tracking-wide">
               {HERO_THEMES[heroTheme].label}
             </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenShortcuts}
+            title="Atalhos de teclado (?)"
+            aria-label="Atalhos de teclado"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-black/60 hover:bg-black/80 backdrop-blur-md border border-white/15 hover:border-white/30 text-zinc-200 hover:text-white transition-colors shrink-0 cursor-pointer"
+          >
+            <HelpCircle className="w-4 h-4" />
           </button>
 
           <button
@@ -443,6 +456,12 @@ export const LandingDropzone: React.FC<LandingDropzoneProps> = ({
           </section>
         )}
       </main>
+
+      <footer className="relative z-10 w-full px-4 pb-5 pt-2 text-center">
+        <p className="font-mecha text-[11px] sm:text-xs tracking-[0.2em] uppercase text-zinc-400">
+          CRIADO POR <span className={accent.highlightText}>WAGNER SILVA</span>
+        </p>
+      </footer>
 
       <input
         ref={fileInputRef}

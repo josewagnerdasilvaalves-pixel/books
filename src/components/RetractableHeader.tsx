@@ -7,6 +7,7 @@ import {
   Columns2,
   Eye,
   FilePlus2,
+  HelpCircle,
   Maximize2,
   Minimize2,
   Pin,
@@ -62,6 +63,7 @@ interface RetractableHeaderProps {
   onRemoveBookmark: (bookmarkId: string) => void;
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
+  onOpenShortcuts: () => void;
   onOpenNewFile: () => void;
   onExitReader: () => void;
 }
@@ -101,6 +103,7 @@ export const RetractableHeader: React.FC<RetractableHeaderProps> = ({
   onRemoveBookmark,
   isFullscreen,
   onToggleFullscreen,
+  onOpenShortcuts,
   onOpenNewFile,
   onExitReader,
 }) => {
@@ -851,6 +854,22 @@ export const RetractableHeader: React.FC<RetractableHeaderProps> = ({
             ) : (
               <Maximize2 className="w-4 h-4" />
             )}
+          </button>
+
+          {/* Keyboard Shortcuts Help Button */}
+          <button
+            type="button"
+            onClick={() => {
+              setShowBookOptions(false);
+              setShowVisionOptions(false);
+              setShowBookmarksMenu(false);
+              onOpenShortcuts();
+            }}
+            title="Atalhos de teclado (?)"
+            aria-label="Atalhos de teclado"
+            className="min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] flex items-center justify-center rounded-lg border border-white/10 bg-white/4 text-zinc-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+          >
+            <HelpCircle className="w-4 h-4" />
           </button>
 
           <button

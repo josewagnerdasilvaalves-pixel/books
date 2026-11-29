@@ -41,6 +41,7 @@ import { RetractableHeader } from "./components/RetractableHeader";
 import { BottomProgressBar } from "./components/BottomProgressBar";
 import { getSpreadPages, PageStage } from "./components/PageStage";
 import { BookCompileLoader } from "./components/BookCompileLoader";
+import { ShortcutsModal } from "./components/ShortcutsModal";
 
 function buildPageAnalysisOrder(totalPages: number, focusPage: number): number[] {
   const limit = Math.min(totalPages, 36);
@@ -193,6 +194,9 @@ export default function App() {
   // Toast notification
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+
+  // Keyboard shortcuts modal
+  const [showShortcutsModal, setShowShortcutsModal] = useState(false);
 
   // AI Guided View state
   const [guidedActive, setGuidedActive] = useState(false);
@@ -931,8 +935,6 @@ export default function App() {
 
   // Keyboard shortcuts (respects Manga RTL vs Comic/Book LTR)
   useEffect(() => {
-    if (!pdfDoc || !docMeta) return;
-
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
@@ -943,6 +945,22 @@ export default function App() {
       ) {
         return;
       }
+
+      if (e.key === "?") {
+        e.preventDefault();
+        setShowShortcutsModal((prev) => !prev);
+        return;
+      }
+
+      if (showShortcutsModal) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setShowShortcutsModal(false);
+        }
+        return;
+      }
+
+      if (!pdfDoc || !docMeta) return;
 
       const isManga = readingMode === "manga";
 
@@ -978,6 +996,7 @@ export default function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    showShortcutsModal,
     pdfDoc,
     docMeta,
     readingMode,
@@ -1033,6 +1052,7 @@ export default function App() {
           bookmarks={bookmarks}
           onSelectBookmark={handleJumpToBookmark}
           onRemoveBookmark={handleRemoveBookmark}
+          onOpenShortcuts={() => setShowShortcutsModal(true)}
           isLoading={isLoadingFile}
           errorMessage={fileError}
         />
@@ -1045,6 +1065,10 @@ export default function App() {
             fileName={compileProgress.fileName}
           />
         )}
+        <ShortcutsModal
+          isOpen={showShortcutsModal}
+          onClose={() => setShowShortcutsModal(false)}
+        />
       </>
     );
   }
@@ -1118,6 +1142,7 @@ export default function App() {
         onRemoveBookmark={handleRemoveBookmark}
         isFullscreen={isFullscreen}
         onToggleFullscreen={handleToggleFullscreen}
+        onOpenShortcuts={() => setShowShortcutsModal(true)}
         onOpenNewFile={() => filePickerRef.current?.click()}
         onExitReader={handleExitReader}
       />
@@ -1327,6 +1352,11 @@ export default function App() {
           {toastMessage}
         </div>
       )}
+
+      <ShortcutsModal
+        isOpen={showShortcutsModal}
+        onClose={() => setShowShortcutsModal(false)}
+      />
 
       {/* Hidden File Input for Switching PDF Inside Reader */}
       <input
